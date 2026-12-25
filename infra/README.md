@@ -57,6 +57,9 @@ Tail: `aws logs tail <group> --since 1h --region us-east-1`.
   order must still OCR correctly (model decides page order), and a pasta page
   + an unrelated `chili.jpg` must be refused as mixed recipes (`failed`
   status with the model's reasoning in `statusMessage`)
+- `scripts/delete-check.mjs` — DELETE /recipes/{id}: foreign 404, idempotent
+  double delete, manifest hides the deleted entry, GET still returns it with
+  status `deleted` (fabricated table row, no OCR cost)
 - `scripts/status.sh` — stack status, outputs.json, Amplify job status
 - `scripts/write-outputs.mjs` — flattens cdk-outputs.json into
   `outputs.json` (keys exactly: apiUrl, userPoolId, userPoolWebClientId,
@@ -100,6 +103,16 @@ and the web origin isn't known at first synth). Chosen approach:
 If the Amplify app is ever replaced (stack recreate), rerun
 `./scripts/deploy.sh` — it re-resolves the branch URL and re-locks CORS.
 
+**Custom domains:** the `webOrigin` CDK context accepts a comma-separated
+origin list (both API Gateway and the S3 bucket consume the same list).
+Extra origins (e.g. the custom domain `https://saucy-chef.dnix.us`, added
+2026-12-26 via the Amplify domain association on the same app) must be
+passed on every deploy or CORS regresses to branch-URL-only:
+
+```
+CUSTOM_WEB_ORIGIN=https://saucy-chef.dnix.us ./scripts/deploy.sh
+```
+
 ## Hosting choice
 
 Amplify Hosting (`Amplify::App` + `Amplify::Branch main`, auto-build
@@ -107,6 +120,13 @@ disabled) with **manual zip deployments** driven by
 `scripts/deploy-frontend.sh` (build -> zip dist/ at zip root -> upload via
 `create-deployment`/`start-deployment`) — approved first choice in the
 contract. The S3+CloudFront fallback was NOT needed.
+
+For deep links (bookmarks / refreshing /recipes/{id}), the app carries the
+**canonical Amplify SPA rule** (200-rewrite of extensionless paths to
+`/index.html`, regexp excludes real asset extensions). Without it Amplify
+trailing-slash-redirects unknown paths and deep links 404; with the simpler
+`404-200` status rule the content serves but with a 404 status, so the
+console-style regexp rule is the one deployed.
 
 ## sharp / processor bundling
 

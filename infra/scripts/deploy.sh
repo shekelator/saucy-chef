@@ -14,9 +14,15 @@ npx cdk deploy "$STACK" --require-approval never --outputs-file cdk-outputs.json
 
 node scripts/write-outputs.mjs
 WEB_ORIGIN="$(node -p "require('./outputs.json').webOrigin")"
+# Extra allowed CORS origins (comma-separated, e.g. a custom domain):
+#   CUSTOM_WEB_ORIGIN=https://saucy-chef.dnix.us ./scripts/deploy.sh
+CORS_ORIGINS="$WEB_ORIGIN"
+if [ -n "${CUSTOM_WEB_ORIGIN:-}" ]; then
+  CORS_ORIGINS="$WEB_ORIGIN,$CUSTOM_WEB_ORIGIN"
+fi
 
-echo "== phase 2: re-deploy with CORS locked to $WEB_ORIGIN"
-npx cdk deploy "$STACK" --require-approval never --outputs-file cdk-outputs.json -c webOrigin="$WEB_ORIGIN" "$@" 2>&1 | tail -25
+echo "== phase 2: re-deploy with CORS locked to $CORS_ORIGINS"
+npx cdk deploy "$STACK" --require-approval never --outputs-file cdk-outputs.json -c webOrigin="$CORS_ORIGINS" "$@" 2>&1 | tail -25
 
 node scripts/write-outputs.mjs
 echo "== done; deploy state:"
