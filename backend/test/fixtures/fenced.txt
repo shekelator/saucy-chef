@@ -1,0 +1,23 @@
+Of course! Here is the transcription:
+
+```json
+{
+  "title": "Blueberry Pancakes",
+  "servings": "makes about 12 thin pancakes",
+  "source_url": "https://example.com/blueberry-pancakes",
+  "ingredients": [
+    {"quantity": "1 1/2", "unit": "cups", "item": "all-purpose flour", "note": "plus extra if the batter is thin"},
+    {"quantity": "2", "unit": "teaspoons", "item": "baking powder", "note": null},
+    {"quantity": "1", "unit": "cup", "item": "blueberries", "note": "rinsed and dried"}
+  ],
+  "steps": [
+    "Whisk the flour and baking powder together in a large bowl.",
+    "Gently fold in the blueberries so they do not burst.",
+    "Cook 1/4-cup portions on a greased griddle until bubbles form."
+  ],
+  "notes": ["Keeps 3 days covered in the fridge."],
+  "uncertain": ["the handwriting on the servings line"]
+}
+```
+
+Hope that helps!

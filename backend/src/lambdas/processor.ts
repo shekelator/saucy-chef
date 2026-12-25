@@ -1,0 +1,224 @@
+/**
+ * Async OCR processor: S3 images -> sharp JPEG (max 2000 px) -> Bedrock
+ * Converse (model from OCR_MODEL_ID) -> parse ladder -> validate -> DynamoDB
+ * update + snapshot. Any failure marks the recipe `failed`; it never blocks
+ * or breaks the API path.
+ */
+
+import {
+  BedrockRuntimeClient,
+  ConverseCommand,
+  type ContentBlock,
+} from "@aws-sdk/client-bedrock-runtime";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import sharp from "sharp";
+import { isUuid } from "../lib/uuid.js";
+import { ddb, recipeSk, snapshotSk, tableName, userPk } from "../lib/table.js";
+import { requireEnv } from "../lib/env.js";
+import { PROMPT, parseRecipeDoc } from "../lib/ocr.js";
+
+const region = process.env.AWS_REGION || "us-east-1";
+const s3 = new S3Client({ region, retryMode: "adaptive" });
+const bedrock = new BedrockRuntimeClient({ region, retryMode: "adaptive" });
+
+const MAX_IMAGE_EDGE = 2000;
+const JPEG_QUALITY = 88;
+const MAX_TOKENS = 8000;
+const MAX_BEDROCK_ATTEMPTS = 3;
+
+export interface ProcessorEvent {
+  userId: string;
+  recipeId: string;
+  imageKeys: string[];
+}
+
+export const handler = async (event: ProcessorEvent): Promise<void> => {
+  const { userId, recipeId, imageKeys } = event;
+  if (
+    typeof userId !== "string" ||
+    !isUuid(recipeId) ||
+    !Array.isArray(imageKeys) ||
+    imageKeys.length === 0 ||
+    imageKeys.some((k) => typeof k !== "string")
+  ) {
+    throw new Error("bad processor event");
+  }
+
+  try {
+    const images = await readAndResizeImages(imageKeys);
+    const text = await transcribe(images);
+    const doc = parseRecipeDoc(text);
+    await saveSuccess(userId, recipeId, doc, imageKeys);
+  } catch (err) {
+    if ((err as { name?: string }).name === "TransactionCanceledException") {
+      // The write's condition failed: the pending item is gone/advanced, so
+      // someone else already finished this recipe. Leave their write alone.
+      console.warn(`processor: update condition failed for ${recipeId}, skipping`);
+      return;
+    }
+    console.error(`processor failed for ${recipeId}:`, err);
+    await markFailed(userId, recipeId, err);
+  }
+};
+
+async function readAndResizeImages(imageKeys: string[]): Promise<Uint8Array[]> {
+  const bucket = requireEnv("BUCKET_NAME");
+  return Promise.all(
+    imageKeys.map(async (key) => {
+      const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      const bytes = await readBytes((res as { Body?: unknown }).Body);
+      return sharp(Buffer.from(bytes), { failOn: "none" })
+        .rotate() // EXIF orientation -> upright pixels
+        .resize({ width: MAX_IMAGE_EDGE, height: MAX_IMAGE_EDGE, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: JPEG_QUALITY })
+        .toBuffer();
+    }),
+  );
+}
+
+/** Bedrock Converse with bounded retries on transient errors only. */
+async function transcribe(images: Uint8Array[]): Promise<string> {
+  const content: ContentBlock[] = [
+    ...images.map((bytes): ContentBlock => ({ image: { format: "jpeg", source: { bytes } } })),
+    { text: PROMPT },
+  ];
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= MAX_BEDROCK_ATTEMPTS; attempt++) {
+    try {
+      const res = await bedrock.send(
+        new ConverseCommand({
+          modelId: requireEnv("OCR_MODEL_ID"),
+          messages: [{ role: "user", content }],
+          inferenceConfig: { maxTokens: MAX_TOKENS },
+        }),
+      );
+      if ((res as { stopReason?: string }).stopReason === "max_tokens") {
+        throw new ParseError("reply cut off at maxTokens");
+      }
+      const blocks =
+        (res as { output?: { message?: { content?: Array<{ text?: string }> } } }).output?.message
+          ?.content ?? [];
+      const text = blocks.map((b) => b.text ?? "").join("");
+      if (text === "") throw new Error("empty reply from OCR model");
+      return text;
+    } catch (err) {
+      lastError = err;
+      if (err instanceof ParseError || attempt === MAX_BEDROCK_ATTEMPTS || !isTransient(err)) {
+        break;
+      }
+      await sleep(Math.min(500 * 2 ** (attempt - 1), 2000));
+    }
+  }
+  throw new Error(`OCR model call failed after retries: ${describe(lastError)}`);
+}
+
+const TRANSIENT_ERRORS = new Set([
+  "ThrottlingException",
+  "ServiceUnavailableException",
+  "InternalServerException",
+  "RequestTimeoutException",
+  "ModelStreamErrorException",
+  "ServiceQuotaExceededException",
+]);
+
+function isTransient(err: unknown): boolean {
+  const name = (err as { name?: string }).name;
+  return typeof name === "string" && TRANSIENT_ERRORS.has(name);
+}
+
+/** Success write: conditional update to version 1 + immutable snapshot. */
+async function saveSuccess(
+  userId: string,
+  recipeId: string,
+  doc: unknown,
+  imageKeys: string[],
+): Promise<void> {
+  const now = new Date().toISOString();
+  await ddb.send(
+    new TransactWriteCommand({
+      TransactItems: [
+        {
+          Update: {
+            TableName: tableName(),
+            Key: { PK: userPk(userId), SK: recipeSk(recipeId) },
+            UpdateExpression:
+              "SET #v = :one, #st = :ready, #doc = :doc, #ua = :now REMOVE #sm",
+            ConditionExpression: "#v = :zero AND #st = :pending",
+            ExpressionAttributeNames: {
+              "#v": "version",
+              "#st": "status",
+              "#doc": "doc",
+              "#ua": "updatedAt",
+              "#sm": "statusMessage",
+            },
+            ExpressionAttributeValues: {
+              ":one": 1,
+              ":zero": 0,
+              ":pending": "pending",
+              ":ready": "ready",
+              ":doc": doc,
+              ":now": now,
+            },
+          },
+        },
+        {
+          Put: {
+            TableName: tableName(),
+            Item: {
+              PK: userPk(userId),
+              SK: snapshotSk(recipeId, 1),
+              version: 1,
+              doc,
+              imageKeys,
+              createdAt: now,
+            },
+          },
+        },
+      ],
+    }),
+  );
+}
+
+/** Unconditional failure write; errors here are swallowed (best effort). */
+async function markFailed(userId: string, recipeId: string, cause: unknown): Promise<void> {
+  try {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: tableName(),
+        Key: { PK: userPk(userId), SK: recipeSk(recipeId) },
+        UpdateExpression: "SET #st = :failed, #sm = :msg, #ua = :now",
+        ExpressionAttributeNames: {
+          "#st": "status",
+          "#sm": "statusMessage",
+          "#ua": "updatedAt",
+        },
+        ExpressionAttributeValues: {
+          ":failed": "failed",
+          ":msg": describe(cause).slice(0, 500),
+          ":now": new Date().toISOString(),
+        },
+      }),
+    );
+  } catch (err) {
+    console.error(`could not mark ${recipeId} failed:`, err);
+  }
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+class ParseError extends Error {}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function readBytes(body: unknown): Promise<Uint8Array> {
+  if (body && typeof (body as { transformToByteArray?: unknown }).transformToByteArray === "function") {
+    return (body as { transformToByteArray(): Promise<Uint8Array> }).transformToByteArray();
+  }
+  return new Uint8Array(body as Uint8Array);
+}

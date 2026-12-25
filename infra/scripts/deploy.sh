@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Two-phase deploy of the saucy-chef stack (see ../README.md).
+#
+# Phase 1 creates everything, including Amplify::App + Branch, but the branch
+# URL is only known after the Amplify app is created, so CORS sits on "*"
+# until phase 2 locks it to the real branch origin.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+STACK=saucy-chef-mvp
+
+echo "== phase 1: deploy (CORS temporarily \"*\", Amplify branch URL not yet known)"
+npx cdk deploy "$STACK" --require-approval never --outputs-file cdk-outputs.json -c webOrigin= "$@" 2>&1 | tail -25
+
+node scripts/write-outputs.mjs
+WEB_ORIGIN="$(node -p "require('./outputs.json').webOrigin")"
+
+echo "== phase 2: re-deploy with CORS locked to $WEB_ORIGIN"
+npx cdk deploy "$STACK" --require-approval never --outputs-file cdk-outputs.json -c webOrigin="$WEB_ORIGIN" "$@" 2>&1 | tail -25
+
+node scripts/write-outputs.mjs
+echo "== done; deploy state:"
+"$(dirname "$0")/status.sh" || true

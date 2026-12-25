@@ -1,0 +1,313 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f5f2;
+  --card: #ffffff;
+  --text: #24211c;
+  --muted: #6f6a61;
+  --accent: #c8500a;
+  --accent-text: #ffffff;
+  --border: #e3ded6;
+  --chip-ready: #1e7f3e;
+  --chip-processing: #8a6d00;
+  --chip-failed: #b3261e;
+  --chip-neutral: #5b6570;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #17150f;
+    --card: #211e17;
+    --text: #f0ece4;
+    --muted: #a39c8e;
+    --accent: #e98a3d;
+    --accent-text: #1a1108;
+    --border: #352f25;
+    --chip-ready: #55d47f;
+    --chip-processing: #e5c04b;
+    --chip-failed: #ff776b;
+    --chip-neutral: #9aa4ae;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+  font-size: 17px;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+
+#root {
+  min-height: 100dvh;
+}
+
+.app {
+  max-width: 640px;
+  margin: 0 auto;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.app-title {
+  font-weight: 700;
+  font-size: 20px;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.app-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.app-user {
+  color: var(--muted);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-main {
+  flex: 1;
+  padding: 16px;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
+
+.home {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.card h1,
+.card h2 {
+  margin: 0 0 8px;
+  font-size: 22px;
+}
+
+h1 {
+  font-size: 22px;
+}
+
+.button {
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 17px;
+  padding: 12px 18px;
+  min-height: 48px; /* iOS tap-target comfort */
+  cursor: pointer;
+}
+
+.button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  width: 100%;
+}
+
+.button.subtle {
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+  min-height: 40px;
+  padding: 8px 10px;
+  font-size: 15px;
+}
+
+.file-input {
+  display: none;
+}
+
+.recipe-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.recipe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.recipe-row:last-child {
+  border-bottom: none;
+}
+
+.recipe-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.photo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.photo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.photo-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.photo-status {
+  color: var(--muted);
+  font-size: 14px;
+  padding: 2px 0 8px;
+}
+
+.chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  background: transparent;
+  border: 1px solid currentColor;
+}
+
+.chip-ready {
+  color: var(--chip-ready);
+}
+
+.chip-processing,
+.chip-uploading {
+  color: var(--chip-processing);
+}
+
+.chip-failed {
+  color: var(--chip-failed);
+}
+
+.chip-waiting,
+.chip-deleted {
+  color: var(--chip-neutral);
+}
+
+.spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.banner {
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 16px 0 0;
+  font-size: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.banner-error {
+  background: color-mix(in srgb, var(--chip-failed) 12%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--chip-failed) 40%, var(--border));
+}
+
+.banner-error .button {
+  align-self: flex-start;
+}
+
+.markdown {
+  margin-top: 12px;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 22px;
+}
+
+.markdown li {
+  margin: 4px 0;
+}
+
+.markdown h1,
+.markdown h2 {
+  margin: 14px 0 6px;
+}
+
+.recipe-images {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recipe-images img {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}

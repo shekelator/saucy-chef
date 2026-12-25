@@ -1,0 +1,80 @@
+/**
+ * Types mirroring the server data model + API response shapes.
+ *
+ * Bound by ../docs/CONTRACT.md (which wins over any comment here):
+ * - `RecipeDoc` mirrors the plan's doc schema (schemaVersion 1), stored in
+ *   DynamoDB `doc`, validated server-side on every write.
+ * - Manifest / detail shapes are the JSON the HTTP API returns.
+ *
+ * Platform-neutral: no DOM/window/react types. This file is the future
+ * Expo app's contract too.
+ */
+
+export const DOC_SCHEMA_VERSION = 1 as const;
+
+export interface RecipeIngredient {
+  /** Quantity as printed on the recipe (string keeps "1/2", "2-3" etc. intact). */
+  quantity?: string;
+  unit?: string;
+  item: string;
+  note?: string;
+}
+
+export interface RecipeDoc {
+  schemaVersion: typeof DOC_SCHEMA_VERSION;
+  title: string;
+  servings?: string;
+  sourceUrl?: string;
+  ingredients: RecipeIngredient[];
+  /** Ordered preparation steps (free text each). */
+  steps: string[];
+  notes: string[];
+  /** Opaque reviewer/model annotations; not rendered in the MVP UI. */
+  annotations: unknown[];
+}
+
+export type RecipeStatus = 'pending' | 'ready' | 'failed';
+
+/** One entry of GET /recipes/manifest */
+export interface RecipeManifestEntry {
+  recipeId: string;
+  version: number;
+  status: RecipeStatus;
+  deleted: boolean;
+  updatedAt: string;
+}
+
+export interface ManifestResponse {
+  recipes: RecipeManifestEntry[];
+}
+
+/** GET /recipes/{recipeId} */
+export interface RecipeDetail {
+  recipeId: string;
+  status: RecipeStatus;
+  statusMessage?: string;
+  version: number;
+  doc: RecipeDoc | null;
+  imageKeys: string[];
+  /** Presigned GET urls (15 min) for this recipe's own images. */
+  imageUrls?: Record<string, string>;
+}
+
+/** POST /images/upload-url request */
+export interface UploadUrlRequest {
+  contentType: string;
+  size: number;
+}
+
+/** POST /images/upload-url response */
+export interface UploadUrlResponse {
+  imageId: string;
+  upload: {
+    url: string;
+    /** S3 presigned POST form fields; the file must be the last form field. */
+    fields: Record<string, string>;
+  };
+}
+
+/** POST /images/download-urls response: { <key>: <url> } */
+export type DownloadUrlsResponse = Record<string, string>;

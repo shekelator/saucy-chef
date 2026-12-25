@@ -1,0 +1,17 @@
+Here is the recipe:
+
+{
+  "title": "Banana Bread",
+  "servings": "1 loaf",
+  "ingredients": [
+    {"item": "ripe bananas, "quantity": "3"
+     "unit": "medium", "note": "the riper the better"},
+    {"item": "all-purpose flour", "quantity": "2", "unit": "cups", "note": null}
+  ],
+  "steps": [
+    "Mash the bananas until smooth and stir in the melted butter
+so the loaf stays moist."
+  ],
+  "notes": [],
+  "uncertain": ["oven temperature, partially covered by a finger"]
+}

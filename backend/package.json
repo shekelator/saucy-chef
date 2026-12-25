@@ -1,0 +1,33 @@
+{
+  "name": "saucy-chef-backend",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Lambda handlers + processor for saucy-chef (see ../docs/CONTRACT.md)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.972.0",
+    "@aws-sdk/client-dynamodb": "^3.972.0",
+    "@aws-sdk/client-lambda": "^3.972.0",
+    "@aws-sdk/client-s3": "^3.972.0",
+    "@aws-sdk/lib-dynamodb": "^3.972.0",
+    "@aws-sdk/s3-presigned-post": "^3.972.0",
+    "@aws-sdk/s3-request-presigner": "^3.972.0",
+    "jsonrepair": "^3.15.0",
+    "sharp": "^0.34.5"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.159",
+    "@types/node": "^24.10.9",
+    "@vitest/coverage-v8": "^4.0.18",
+    "aws-sdk-client-mock": "^4.1.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

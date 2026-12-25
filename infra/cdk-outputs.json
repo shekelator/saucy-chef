@@ -1,0 +1,11 @@
+{
+  "saucy-chef-mvp": {
+    "bucket": "saucy-chef-mvp-images2d38c313-2rr8hnj5fitn",
+    "userPoolWebClientId": "g6psrcc2sna53p8m2o4fpjbfa",
+    "amplifyAppId": "d2se6zhyf1rerl",
+    "apiUrl": "https://hod1li1e3f.execute-api.us-east-1.amazonaws.com/",
+    "webOrigin": "https://main.d2se6zhyf1rerl.amplifyapp.com",
+    "userPoolId": "us-east-1_yrgYjKny3",
+    "tableName": "saucy-chef-mvp-TableCD117FA1-1XT0RW0Q4CGOK"
+  }
+}
