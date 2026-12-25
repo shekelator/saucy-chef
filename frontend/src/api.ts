@@ -112,14 +112,14 @@ export async function uploadImage(input: {
   contentType: string;
   size: number;
   file: Blob;
-}): Promise<string> {
-  const { imageId, upload } = await getImageUploadUrl({
+}): Promise<{ imageId: string; key: string }> {
+  const { imageId, key, upload } = await getImageUploadUrl({
     contentType: input.contentType,
     size: input.size,
   });
   const form = new FormData();
-  for (const [key, value] of Object.entries(upload.fields)) {
-    form.append(key, value);
+  for (const [name, value] of Object.entries(upload.fields)) {
+    form.append(name, value);
   }
   // S3 requires the file field to come after all other fields.
   form.append('file', input.file);
@@ -127,7 +127,7 @@ export async function uploadImage(input: {
   if (!response.ok) {
     throw new ApiError(response.status, await parseErrorBody(response));
   }
-  return imageId;
+  return { imageId, key };
 }
 
 // ---------------------------------------------------------------------------
@@ -135,18 +135,34 @@ export async function uploadImage(input: {
 // ---------------------------------------------------------------------------
 
 /**
- * Upload one photo and register it for OCR. Resolves once the recipe is
- * created (status will be `pending`); poll with `waitForRecipe` afterwards.
+ * Upload several photos (1..5) and register them as ONE recipe: photos go up
+ * in parallel (each as its own S3 object via presigned POST), then the whole
+ * key list — in the caller's original order — is registered with a single
+ * POST /recipes. The backend's OCR model works out the page order itself.
+ * Resolves once the recipe is created (status `pending`); poll with
+ * `waitForRecipe` afterwards.
  */
-export async function uploadAndRegisterRecipe(input: {
+export async function createRecipeFromPhotos(input: {
   recipeId: string;
-  contentType: string;
-  size: number;
-  file: Blob;
-}): Promise<string> {
-  const imageId = await uploadImage(input);
-  await createRecipe({ recipeId: input.recipeId, imageKeys: [imageId] });
-  return imageId;
+  photos: Array<{ contentType: string; size: number; file: Blob }>;
+  onPhotoState?: (index: number, state: 'uploading' | 'uploaded') => void;
+}): Promise<{ recipeId: string; imageKeys: string[] }> {
+  if (input.photos.length < 1 || input.photos.length > 5) {
+    throw new ApiError(400, 'a recipe needs 1 to 5 photos');
+  }
+  const keys: string[] = [];
+  await Promise.all(
+    input.photos.map(async (photo, index) => {
+      input.onPhotoState?.(index, 'uploading');
+      const { key } = await uploadImage(photo);
+      // Keep registration order identical to the pick order; the backend
+      // model decides the true page order.
+      keys[index] = key;
+      input.onPhotoState?.(index, 'uploaded');
+    }),
+  );
+  await createRecipe({ recipeId: input.recipeId, imageKeys: keys });
+  return { recipeId: input.recipeId, imageKeys: keys };
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

@@ -69,6 +69,9 @@ export interface UploadUrlRequest {
 /** POST /images/upload-url response */
 export interface UploadUrlResponse {
   imageId: string;
+  /** Canonical S3 key for the image; send it verbatim in imageKeys (the
+   * client must never compute the user prefix itself). */
+  key: string;
   upload: {
     url: string;
     /** S3 presigned POST form fields; the file must be the last form field. */

@@ -14,8 +14,15 @@ export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MiB
 const UPLOAD_EXPIRY_SECONDS = 5 * 60;
 export const DOWNLOAD_EXPIRY_SECONDS = 15 * 60;
 
+/** The canonical S3 key for a user image — single source of truth for both
+ * presigning and the create-recipe prefix check. The client gets this value
+ * back from POST /images/upload-url and must send it verbatim. */
+export function imageKey(sub: string, imageId: string): string {
+  return `users/${sub}/images/${imageId}`;
+}
+
 /**
- * Presigned POST for `users/<sub>/images/<imageId>`: content-type pinned to
+ * Presigned POST for `imageKey(sub, imageId)`: content-type pinned to
  * what the client declared (octet-stream is allowed; the processor fixes the
  * mime at OCR time) and size bounded to MAX_UPLOAD_BYTES.
  */
@@ -26,7 +33,7 @@ export async function createImageUploadPost(
 ): Promise<{ url: string; fields: Record<string, string> }> {
   const { url, fields } = await createPresignedPost(s3, {
     Bucket: bucketName(),
-    Key: `users/${sub}/images/${imageId}`,
+    Key: imageKey(sub, imageId),
     Conditions: [
       ["content-length-range", 1, MAX_UPLOAD_BYTES],
       { "Content-Type": contentType },
