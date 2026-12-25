@@ -16,7 +16,7 @@ import sharp from "sharp";
 import { isUuid } from "../lib/uuid.js";
 import { ddb, recipeSk, snapshotSk, tableName, userPk } from "../lib/table.js";
 import { requireEnv } from "../lib/env.js";
-import { PROMPT, parseRecipeDoc } from "../lib/ocr.js";
+import { MixedRecipesError, PROMPT, parseRecipeDoc } from "../lib/ocr.js";
 
 const region = process.env.AWS_REGION || "us-east-1";
 const s3 = new S3Client({ region, retryMode: "adaptive" });
@@ -46,15 +46,37 @@ export const handler = async (event: ProcessorEvent): Promise<void> => {
   }
 
   try {
+    console.log(JSON.stringify({ msg: "ocr start", recipeId, images: imageKeys.length }));
     const images = await readAndResizeImages(imageKeys);
     const text = await transcribe(images);
     const doc = parseRecipeDoc(text);
+    console.log(
+      JSON.stringify({
+        msg: "ocr parsed",
+        recipeId,
+        title: doc.title ?? "(no title)",
+        ingredients: Array.isArray(doc.ingredients) ? doc.ingredients.length : 0,
+        steps: Array.isArray(doc.steps) ? doc.steps.length : 0,
+      }),
+    );
     await saveSuccess(userId, recipeId, doc, imageKeys);
+    console.log(JSON.stringify({ msg: "ocr saved", recipeId, status: "ready" }));
   } catch (err) {
     if ((err as { name?: string }).name === "TransactionCanceledException") {
       // The write's condition failed: the pending item is gone/advanced, so
       // someone else already finished this recipe. Leave their write alone.
       console.warn(`processor: update condition failed for ${recipeId}, skipping`);
+      return;
+    }
+    if (err instanceof MixedRecipesError) {
+      console.warn(JSON.stringify({ msg: "ocr mixed recipes", recipeId, detail: err.detail }));
+      await markFailed(
+        userId,
+        recipeId,
+        new Error(
+          `The photos don't look like pages of one recipe — ${err.detail}. Please re-upload the photos of a single recipe together.`,
+        ),
+      );
       return;
     }
     console.error(`processor failed for ${recipeId}:`, err);
@@ -102,6 +124,16 @@ async function transcribe(images: Uint8Array[]): Promise<string> {
           ?.content ?? [];
       const text = blocks.map((b) => b.text ?? "").join("");
       if (text === "") throw new Error("empty reply from OCR model");
+      console.log(
+        JSON.stringify({
+          msg: "ocr transcribed",
+          model: requireEnv("OCR_MODEL_ID"),
+          attempt,
+          inputTokens: (res as { usage?: { inputTokens?: number } }).usage?.inputTokens,
+          outputTokens: (res as { usage?: { outputTokens?: number } }).usage?.outputTokens,
+          replyChars: text.length,
+        }),
+      );
       return text;
     } catch (err) {
       lastError = err;

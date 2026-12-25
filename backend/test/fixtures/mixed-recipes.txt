@@ -1,0 +1,8 @@
+I need to let you know about the images first.
+
+```json
+{
+    "mixed_recipes": true,
+    "detail": "the first photo is a pancake recipe but the second photo shows a slow-cooker chili with different formatting"
+}
+```

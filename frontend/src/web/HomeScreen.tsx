@@ -1,15 +1,15 @@
 /**
  * Home screen: pick photos (screen 1) and see the recipe list (screen 2).
- * Each photo runs the contract flow: uuid recipeId+imageId ->
- * POST /images/upload-url -> presigned POST -> POST /recipes ->
- * poll GET /recipes/{recipeId} every ~2s (cap ~3 min).
+ * ONE selection = ONE recipe: up to 5 photos upload in parallel (each a
+ * separate S3 object), then one POST /recipes registers them together and
+ * the backend OCR decides the page order (and rejects mixed recipes).
  */
 
 import { useRef, useState } from 'react';
 import {
   ApiError,
   RecipeTimeoutError,
-  uploadAndRegisterRecipe,
+  createRecipeFromPhotos,
   waitForRecipe,
 } from '../api';
 import { uuidv4 } from '../uuid';
@@ -18,12 +18,17 @@ import StatusChip, { type ChipState } from './StatusChip';
 import { ErrorNotice, describeError, needsSignOut } from './errors';
 
 interface PhotoItem {
-  /** uuid v4, doubles as the recipeId */
-  recipeId: string;
   name: string;
   state: ChipState;
   statusMessage?: string;
   file: File;
+}
+
+interface Batch {
+  recipeId: string;
+  recipeState: ChipState;
+  statusMessage?: string;
+  photos: PhotoItem[];
 }
 
 /**
@@ -38,51 +43,90 @@ function requestContentType(file: File): string {
 }
 
 const POLL_TIMEOUT_MS = 3 * 60 * 1000;
+const MAX_PHOTOS = 5;
 
 export default function HomeScreen() {
-  const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [batches, setBatches] = useState<Batch[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [listNonce, setListNonce] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const patchPhoto = (recipeId: string, patch: Partial<PhotoItem>) => {
-    setPhotos((prev) => prev.map((photo) => (photo.recipeId === recipeId ? { ...photo, ...patch } : photo)));
+  const patchBatch = (recipeId: string, patch: Partial<Omit<Batch, 'photos'>>) => {
+    setBatches((prev) =>
+      prev.map((batch) => (batch.recipeId === recipeId ? { ...batch, ...patch } : batch)),
+    );
   };
 
-  async function processPhoto(item: PhotoItem): Promise<void> {
-    patchPhoto(item.recipeId, { state: 'uploading' });
+  const patchPhoto = (batchIndex: number, photoIndex: number, patch: Partial<PhotoItem>) => {
+    setBatches((prev) =>
+      prev.map((batch, bIdx) => {
+        if (bIdx !== batchIndex) return batch;
+        const photos = batch.photos.map((photo, pIdx) =>
+          pIdx === photoIndex ? { ...photo, ...patch } : photo,
+        );
+        return { ...batch, photos };
+      }),
+    );
+  };
+
+  async function processBatch(batch: Batch, pickedFiles: File[], batchIndex: number): Promise<void> {
     try {
-      await uploadAndRegisterRecipe({
-        recipeId: item.recipeId,
-        contentType: requestContentType(item.file),
-        size: item.file.size,
-        file: item.file,
+      await createRecipeFromPhotos({
+        recipeId: batch.recipeId,
+        photos: pickedFiles.map((file) => ({
+          contentType: requestContentType(file),
+          size: file.size,
+          file,
+        })),
+        onPhotoState: (index, state) => {
+          patchPhoto(batchIndex, index, { state: state === 'uploading' ? 'uploading' : 'processing' });
+        },
       });
-      patchPhoto(item.recipeId, { state: 'processing' });
-      const detail = await waitForRecipe(item.recipeId, { timeoutMs: POLL_TIMEOUT_MS });
+      patchBatch(batch.recipeId, { recipeState: 'processing' });
+      const detail = await waitForRecipe(batch.recipeId, { timeoutMs: POLL_TIMEOUT_MS });
       if (detail.status === 'ready') {
-        patchPhoto(item.recipeId, { state: 'ready' });
+        patchBatch(batch.recipeId, { recipeState: 'ready' });
+        setBatches((prev) =>
+          prev.map((b) =>
+            b.recipeId === batch.recipeId
+              ? { ...b, photos: b.photos.map((p) => ({ ...p, state: 'ready' as ChipState })) }
+              : b,
+          ),
+        );
       } else {
-        patchPhoto(item.recipeId, {
-          state: 'failed',
-          statusMessage: detail.statusMessage ?? detail.status,
-        });
+        const message = detail.statusMessage ?? detail.status;
+        patchBatch(batch.recipeId, { recipeState: 'failed', statusMessage: message });
+        setBatches((prev) =>
+          prev.map((b) =>
+            b.recipeId === batch.recipeId
+              ? {
+                  ...b,
+                  photos: b.photos.map((p) => ({ ...p, state: 'failed' as ChipState, statusMessage: message })),
+                }
+              : b,
+          ),
+        );
+        setError(new Error(message));
       }
     } catch (err) {
-      if (err instanceof RecipeTimeoutError) {
-        patchPhoto(item.recipeId, {
-          state: 'failed',
-          statusMessage: `${err.message} It may still finish — check the list below in a minute, or pick the photo again.`,
-        });
-      } else if (err instanceof ApiError && err.status === 409) {
-        patchPhoto(item.recipeId, {
-          state: 'failed',
-          statusMessage: 'That recipe id already exists — pick the photo again.',
-        });
-      } else {
-        patchPhoto(item.recipeId, { state: 'failed', statusMessage: describeError(err) });
-        if (needsSignOut(err)) setError(err);
-      }
+      const message =
+        err instanceof RecipeTimeoutError
+          ? `${err.message} It may still finish — check the list below in a minute, or pick the photos again.`
+          : err instanceof ApiError && err.status === 409
+            ? 'A recipe with that id already exists — pick the photos again.'
+            : describeError(err);
+      patchBatch(batch.recipeId, { recipeState: 'failed', statusMessage: message });
+      setBatches((prev) =>
+        prev.map((b) =>
+          b.recipeId === batch.recipeId
+            ? {
+                ...b,
+                photos: b.photos.map((p) => ({ ...p, state: 'failed' as ChipState, statusMessage: message })),
+              }
+            : b,
+        ),
+      );
+      if (needsSignOut(err)) setError(err);
     } finally {
       setListNonce((nonce) => nonce + 1);
     }
@@ -92,21 +136,29 @@ export default function HomeScreen() {
     const files = Array.from(event.target.files ?? []);
     event.target.value = ''; // allow re-picking the same photo
     setError(null);
-    const items = files.map<PhotoItem>((file) => ({
+    if (files.length === 0) return;
+    if (files.length > MAX_PHOTOS) {
+      setError(new Error(`A recipe can hold up to ${MAX_PHOTOS} photos — please pick fewer.`));
+      return;
+    }
+    const batchIndex = batches.length;
+    const batch: Batch = {
       recipeId: uuidv4(),
-      name: file.name || 'photo',
-      state: 'waiting',
-      file,
-    }));
-    setPhotos((prev) => [...prev, ...items]);
-    for (const item of items) void processPhoto(item);
+      recipeState: 'uploading',
+      photos: files.map((file) => ({ name: file.name || 'photo', state: 'waiting', file })),
+    };
+    setBatches((prev) => [...prev, batch]);
+    void processBatch(batch, files, batchIndex);
   }
 
   return (
     <div className="home">
       <section className="card">
-        <h1>Add recipes</h1>
-        <p className="muted">Choose one or more recipe photos. Each takes about 30–90 seconds to read.</p>
+        <h1>Add a recipe</h1>
+        <p className="muted">
+          Pick up to {MAX_PHOTOS} photos of one recipe (e.g. its pages) — they are combined into a
+          single recipe. Takes about 30–90 seconds to read.
+        </p>
         <input
           ref={inputRef}
           type="file"
@@ -123,17 +175,30 @@ export default function HomeScreen() {
 
       {error ? <ErrorNotice error={error} /> : null}
 
-      {photos.length > 0 && (
+      {batches.length > 0 && (
         <section className="card">
           <h2>This batch</h2>
           <ul className="photo-list">
-            {photos.map((photo) => (
-              <li key={photo.recipeId}>
+            {batches.map((batch) => (
+              <li key={batch.recipeId} className="batch-row">
                 <div className="photo-row">
-                  <span className="photo-name">{photo.name}</span>
-                  <StatusChip state={photo.state} />
+                  <span className="photo-name">
+                    recipe · {batch.photos.length} photo{batch.photos.length === 1 ? '' : 's'}
+                  </span>
+                  <StatusChip state={batch.recipeState} />
                 </div>
-                {photo.statusMessage && <div className="photo-status">{photo.statusMessage}</div>}
+                {batch.statusMessage && <div className="photo-status">{batch.statusMessage}</div>}
+                <ul className="photo-list">
+                  {batch.photos.map((photo, index) => (
+                    <li key={`${batch.recipeId}-${index}`}>
+                      <div className="photo-row">
+                        <span className="photo-name">{photo.name}</span>
+                        <StatusChip state={photo.state} />
+                      </div>
+                      {photo.statusMessage && <div className="photo-status">{photo.statusMessage}</div>}
+                    </li>
+                  ))}
+                </ul>
               </li>
             ))}
           </ul>

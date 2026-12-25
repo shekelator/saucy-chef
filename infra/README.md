@@ -31,6 +31,19 @@ value passed to the processor is `OCR_MODEL_ID` — change it with
 (then re-lock CORS: `-c webOrigin=$(node -p "require('./outputs.json').webOrigin")`
 or just rerun `scripts/deploy.sh`, which handles both phases).
 
+## Logging
+
+Every API request logs one JSON line (`{"msg":"request", method, path,
+status, sub, message?}`); unhandled errors log with stack traces. The
+processor logs its lifecycle (`ocr start` / `ocr transcribed` with model +
+token usage / `ocr parsed` with ingredient counts / `ocr saved`, or the
+failure's `statusMessage`). 7-day retention. Where the logs live is a
+quirk: **all five API lambdas share one group** (`saucy-chef-mvp-ApiLog…`) and
+the processor has its own (`saucy-chef-mvp-ProcessorLog…`) — both have
+nonstandard random-suffix names, so find them with
+`aws logs describe-log-groups --log-group-name-prefix saucy-chef-mvp`.
+Tail: `aws logs tail <group> --since 1h --region us-east-1`.
+
 ## Scripts
 
 - `scripts/deploy.sh` — two-phase deploy (see "CORS" below for why)
@@ -40,6 +53,10 @@ or just rerun `scripts/deploy.sh`, which handles both phases).
   (`node scripts/smoke.mjs`; creates throwaway Cognito users, uploads the
   real photo, polls OCR, checks manifest + cross-user 404, deletes test S3
   objects)
+- `scripts/multi-image-check.mjs` — two-page recipe uploaded in **reversed**
+  order must still OCR correctly (model decides page order), and a pasta page
+  + an unrelated `chili.jpg` must be refused as mixed recipes (`failed`
+  status with the model's reasoning in `statusMessage`)
 - `scripts/status.sh` — stack status, outputs.json, Amplify job status
 - `scripts/write-outputs.mjs` — flattens cdk-outputs.json into
   `outputs.json` (keys exactly: apiUrl, userPoolId, userPoolWebClientId,
