@@ -17,15 +17,50 @@ export type ApiHandlerExport = (
   event: APIGatewayProxyEventV2,
 ) => Promise<{ statusCode: number; body: string }>;
 
+/** One structured log line per request, from CloudWatch Insights' perspective. */
+function logRequest(event: APIGatewayProxyEventV2, status: number, sub?: string, message?: string) {
+  const line = {
+    msg: "request",
+    method: (event.requestContext?.http?.method ?? ""),
+    path: (event.requestContext?.http?.path ?? ""),
+    status,
+    ...(sub !== undefined ? { sub } : {}),
+    ...(message !== undefined ? { message } : {}),
+  };
+  console.log(JSON.stringify(line));
+}
+
 /** Wraps a handler: turns ApiError into its status, anything else into 500. */
 export function api(fn: ApiHandler): ApiHandlerExport {
   return async (event) => {
+    let sub: string | undefined;
     try {
+      try {
+        sub = getSub(event);
+      } catch {
+        sub = undefined; // 401s log without a sub
+      }
       const { status, body } = await fn(event);
+      const message =
+        status >= 400 && body && typeof body === "object" && "message" in body
+          ? String((body as { message: unknown }).message)
+          : undefined;
+      logRequest(event, status, sub, message);
       return json(status, body);
     } catch (err) {
-      if (err instanceof ApiError) return json(err.status, { message: err.message });
-      console.error("unhandled error:", err);
+      if (err instanceof ApiError) {
+        logRequest(event, err.status, sub, err.message);
+        return json(err.status, { message: err.message });
+      }
+      console.error(
+        JSON.stringify({
+          msg: "unhandled error",
+          sub,
+          path: (event.requestContext?.http?.path ?? ""),
+          error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+          stack: err instanceof Error ? err.stack : undefined,
+        }),
+      );
       return json(500, { message: "internal error" });
     }
   };
