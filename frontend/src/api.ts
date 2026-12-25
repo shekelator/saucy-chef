@@ -102,6 +102,11 @@ export async function getRecipe(recipeId: string): Promise<RecipeDetail> {
   return requestCall<RecipeDetail>('GET', `/recipes/${encodeURIComponent(recipeId)}`);
 }
 
+/** DELETE /recipes/{recipeId} — soft-deletes; idempotent (200 again). */
+export async function deleteRecipe(recipeId: string): Promise<void> {
+  await requestCall<void>('DELETE', `/recipes/${encodeURIComponent(recipeId)}`);
+}
+
 /**
  * Complete one image's upload: presigned S3 POST with `fields` first, the
  * file blob last. iOS Safari may send content-type octet-stream regardless;

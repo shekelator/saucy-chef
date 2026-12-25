@@ -27,7 +27,8 @@ Snapshots (`SK = VER#<recipeId>#<6-digit version>`, immutable copy of the doc + 
 - `GET /recipes/manifest` — `{recipes: [{recipeId, version, status, deleted, updatedAt}]}` for the caller's user, paginating internally (transparent to the client).
 - `GET /recipes/{recipeId}` — 404 unless the caller owns it. Returns `{recipeId, status, statusMessage, version, doc, imageKeys, imageUrls}` where `imageUrls` are fresh presigned GETs (15 min) for this recipe's own images — the client should not need the download-urls endpoint, but it exists for parity with the plan:
 - `POST /images/download-urls` — body `{keys: [...]}`, each must be under the caller's prefix; returns `{<key>: <url>}`.
-- No PUT/DELETE/search endpoints in the MVP.
+- `DELETE /recipes/{recipeId}` — soft-deletes the caller's recipe: sets status `deleted` + `deletedAt`, removes `doc`; snapshots stay (immutable history) and S3 images are left for account deletion. Idempotent (200 again on repeat). A `deleted` recipe vanishes from the client's list but stays retrievable via GET (status `deleted`). Idempotent and 404 for missing/foreign recipes, like GET.
+- No PUT/search endpoints in the MVP.
 
 ## Processor (async Lambda, S3 + Bedrock)
 

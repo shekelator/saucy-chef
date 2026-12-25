@@ -33,7 +33,7 @@ export interface RecipeDoc {
   annotations: unknown[];
 }
 
-export type RecipeStatus = 'pending' | 'ready' | 'failed';
+export type RecipeStatus = 'pending' | 'ready' | 'failed' | 'deleted';
 
 /** One entry of GET /recipes/manifest */
 export interface RecipeManifestEntry {
