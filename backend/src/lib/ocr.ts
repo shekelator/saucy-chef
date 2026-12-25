@@ -7,14 +7,33 @@
 import { jsonrepair } from "jsonrepair";
 import { normalizeOcrDoc, type RecipeDoc } from "./doc.js";
 
-export const PROMPT = `These images are the pages, in order, of ONE recipe. Transcribe it as JSON only:
+export const PROMPT = `These images are photographs of the pages of ONE recipe. They may arrive in a
+wrong or shuffled order: work out the correct page order yourself (title ->
+servings -> ingredients -> steps -> notes flow), and transcribe the recipe as
+JSON only, with pages combined in that order:
 {"title": str, "servings": str|null, "source_url": str|null,
  "ingredients": [{"quantity": str|null, "unit": str|null, "item": str, "note": str|null}],
  "steps": [str], "notes": [str], "uncertain": [str]}
-Rules: copy quantities exactly as printed (keep fractions); do not convert, invent or complete
-anything that is not visible; if pages are missing, leave those fields empty; list anything you
-could not read clearly in "uncertain". "quantity" and "unit" are the first measure on the line;
-alternative measures and remarks go in "note".`;
+Rules:
+- If the images clearly do NOT belong to one recipe (different dishes,
+  unrelated headings or layouts), reply with JSON only:
+  {"mixed_recipes": true, "detail": str}
+  and nothing else. Do not guess: only when it is clearly more than one recipe.
+- Otherwise output exactly one JSON object. Copy quantities exactly as printed
+  (keep fractions); do not convert, invent or complete anything that is not
+  visible; if pages are missing, leave those fields empty; list anything you
+  could not read clearly in "uncertain". "quantity" and "unit" are the first
+  measure on the line; alternative measures and remarks go in "note".`;
+
+/** The images are from more than one recipe — recipe must fail, not transcribe. */
+export class MixedRecipesError extends Error {
+  readonly detail: string;
+  constructor(detail: string) {
+    super("the photos do not look like pages of one recipe");
+    this.name = "MixedRecipesError";
+    this.detail = detail;
+  }
+}
 
 export class ParseError extends Error {}
 
@@ -165,5 +184,10 @@ export function balancedObjectEnd(text: string, start: number): number | null {
 
 /** Parse a model reply into a validated contract doc (schemaVersion 1). */
 export function parseRecipeDoc(text: string): RecipeDoc {
-  return normalizeOcrDoc(parseRecipeJson(text));
+  const parsed = parseRecipeJson(text);
+  if (parsed["mixed_recipes"] === true) {
+    const detail = parsed["detail"];
+    throw new MixedRecipesError(typeof detail === "string" && detail ? detail : "unspecified");
+  }
+  return normalizeOcrDoc(parsed);
 }

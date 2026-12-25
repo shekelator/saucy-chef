@@ -12,6 +12,9 @@ file wins over anything written here.
   - `create-recipe.ts` — POST /recipes (validate + create pending item + async invoke processor)
   - `manifest.ts` — GET /recipes/manifest
   - `get-recipe.ts` — GET /recipes/{recipeId}
+  - `delete-recipe.ts` — DELETE /recipes/{recipeId} (soft delete: `status: deleted`
+    + `deletedAt`, removes `doc`/`statusMessage`; snapshots untouched, S3 images
+    left for account deletion; idempotent)
   - `processor.ts` — the async OCR processor (separate Lambda entry point; event
     `{userId, recipeId, imageKeys}`)
   Shared logic lives in `src/lib/`: API event helpers (`api.ts`, incl. JWT
@@ -37,7 +40,9 @@ file wins over anything written here.
 - [x] `GET /recipes/{recipeId}` handler (owner check, presigned imageUrls)
 - [x] processor Lambda (S3 → sharp resize/jpg → Bedrock Converse → parse
   ladder → validate → transact update + snapshot; failures → status failed)
-- [x] vitest suite green (`npx vitest run`, 67 tests in 8 files)
+- [x] `DELETE /recipes/{recipeId}` handler (soft delete, idempotent,
+  attribute_exists condition maps to 403-safe 404)
+- [x] vitest suite green (`npx vitest run`, 73 tests in 9 files)
 
 ## Env vars the Lambda functions expect (infra must set them)
 

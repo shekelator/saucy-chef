@@ -5,9 +5,9 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
-import { getRecipe } from '../api';
+import { deleteRecipe, getRecipe } from '../api';
 import type { RecipeDetail } from '../types';
 import { docToMarkdown } from '../markdown';
 import StatusChip, { type ChipState } from './StatusChip';
@@ -15,9 +15,11 @@ import { ErrorNotice } from './errors';
 
 export default function RecipeDetailScreen() {
   const { recipeId = '' } = useParams();
+  const navigate = useNavigate();
   const [detail, setDetail] = useState<RecipeDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -35,6 +37,20 @@ export default function RecipeDetailScreen() {
     void load();
   }, [load]);
 
+  async function onDelete() {
+    if (detail === null || deleting) return;
+    const ok = window.confirm('Delete this recipe? The photos are kept in storage, but it disappears from your list.');
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await deleteRecipe(detail.recipeId);
+      navigate('/');
+    } catch (err) {
+      setDeleting(false);
+      setError(err);
+    }
+  }
+
   if (error) {
     return (
       <div className="home">
@@ -49,7 +65,7 @@ export default function RecipeDetailScreen() {
     return <p className="muted">Loading recipe…</p>;
   }
 
-  const chipState = detail.status === 'ready' ? 'ready' : detail.status === 'failed' ? 'failed' : 'processing';
+  const chipState = detail.status === 'ready' ? 'ready' : detail.status === 'deleted' ? 'deleted' : detail.status === 'failed' ? 'failed' : 'processing';
   const images = detail.imageUrls ?? {};
   const imageEntries = Object.entries(images).filter(([, url]) => typeof url === 'string' && url !== '');
 
@@ -72,8 +88,15 @@ export default function RecipeDetailScreen() {
           <p className="muted">
             {detail.status === 'pending'
               ? 'Still processing the photo… come back in a moment.'
-              : 'Processing failed — see the status above.'}
+              : detail.status === 'deleted'
+                ? 'This recipe was deleted.'
+                : 'Processing failed — see the status above.'}
           </p>
+        )}
+        {chipState !== 'deleted' && (
+          <button type="button" className="button subtle" onClick={() => void onDelete()} disabled={deleting}>
+            {deleting ? 'Deleting…' : 'Delete recipe'}
+          </button>
         )}
       </section>
 

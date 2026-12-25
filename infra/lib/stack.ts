@@ -65,8 +65,12 @@ export class SaucyChefStack extends Stack {
 
     // -------------------------------------------------------------------- S3
     // Shared CORS origins (S3 presigned POST/GET need bucket CORS too — the
-    // browser enforces it against the bucket, not the API Gateway):
-    const allowedOrigins = props.webOrigin ? [props.webOrigin, ...DEV_ORIGINS] : ["*"];
+    // browser enforces it against the bucket, not the API Gateway).
+    // `webOrigin` accepts a comma-separated list (Amplify branch URL plus
+    // e.g. a custom domain); extra custom origins must be listed there:
+    const allowedOrigins = props.webOrigin
+      ? [...props.webOrigin.split(",").map((s) => s.trim()).filter(Boolean), ...DEV_ORIGINS]
+      : ["*"];
     const bucket = new aws_s3.Bucket(this, "Images", {
       versioned: true,
       encryption: aws_s3.BucketEncryption.S3_MANAGED,
@@ -127,6 +131,17 @@ export class SaucyChefStack extends Stack {
       name: "saucy-chef-spa",
       description: "saucy-chef web SPA (manually deployed zip)",
       platform: "WEB",
+      // SPA rewrite, exactly as the Amplify console's per-branch SPA toggle
+      // sets it: 200-rewrite for extensionless SPA paths only (the regexp
+      // excludes real asset extensions so /assets/* still resolves).
+      customRules: [
+        {
+          source:
+            "</^[^.]+$|\\.(?!(css|gif|ico|jpg|jpeg|png|svg|txt|eot|woff|woff2|ttf|map|json|webp|mjs|wasm|webmanifest)$)([?%/+].*)?$/>",
+          target: "/index.html",
+          status: "200",
+        },
+      ],
     });
     const branch = new amplify.CfnBranch(this, "MainBranch", {
       appId: amplifyApp.attrAppId,
@@ -212,8 +227,9 @@ export class SaucyChefStack extends Stack {
     });
     const manifest = apiFn("Manifest", "manifest");
     const getRecipe = apiFn("GetRecipe", "get-recipe");
+    const deleteRecipe = apiFn("DeleteRecipe", "delete-recipe");
 
-    for (const fn of [uploadUrl, downloadUrls, createRecipe, manifest, getRecipe]) {
+    for (const fn of [uploadUrl, downloadUrls, createRecipe, manifest, getRecipe, deleteRecipe]) {
       table.grantReadWriteData(fn);
     }
     // Presigning is local, but S3 evaluates the signing credentials' IAM
@@ -235,7 +251,7 @@ export class SaucyChefStack extends Stack {
       }),
       corsPreflight: {
         allowOrigins: allowedOrigins,
-        allowMethods: [apigwv2.CorsHttpMethod.GET, apigwv2.CorsHttpMethod.POST],
+        allowMethods: [apigwv2.CorsHttpMethod.GET, apigwv2.CorsHttpMethod.POST, apigwv2.CorsHttpMethod.DELETE],
         allowHeaders: ["Authorization", "Content-Type"],
         // A wildcard origin cannot be paired with allowCredentials.
         allowCredentials: !allowedOrigins.includes("*"),
@@ -255,6 +271,7 @@ export class SaucyChefStack extends Stack {
     addRoute("RouteCreateRecipe", apigwv2.HttpRouteKey.with("/recipes", HttpMethod.POST), createRecipe);
     addRoute("RouteManifest", apigwv2.HttpRouteKey.with("/recipes/manifest", HttpMethod.GET), manifest);
     addRoute("RouteGetRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}", HttpMethod.GET), getRecipe);
+    addRoute("RouteDeleteRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}", HttpMethod.DELETE), deleteRecipe);
 
     // --------------------------------------------------------------- outputs
     // CfnOutput ids match infra/outputs.json keys exactly (deploy uses

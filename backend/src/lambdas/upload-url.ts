@@ -1,6 +1,6 @@
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { ApiError, api, getSub, parseBody } from "../lib/api.js";
-import { MAX_UPLOAD_BYTES, createImageUploadPost } from "../lib/presign.js";
+import { MAX_UPLOAD_BYTES, createImageUploadPost, imageKey } from "../lib/presign.js";
 import { newUuid } from "../lib/uuid.js";
 
 const ALLOWED_CONTENT_TYPES = new Set([
@@ -32,5 +32,7 @@ export const handler = api(async (event: APIGatewayProxyEventV2) => {
 
   const imageId = newUuid();
   const upload = await createImageUploadPost(sub, imageId, contentType);
-  return { status: 200, body: { imageId, upload } };
+  // `key` is the canonical object key; the client sends it verbatim as
+  // imageKeys entries to POST /recipes — it must never compute it itself.
+  return { status: 200, body: { imageId, key: imageKey(sub, imageId), upload } };
 });
