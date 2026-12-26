@@ -44,6 +44,10 @@ context entry-point for its part: what exists, what works, what is fake.
 - AWS credentials: `cli-user` profile is configured locally and has
   permission to deploy (bootstrap) — ask before creating anything new or
   billable beyond what the MVP stack already includes.
+- Test/smoke scripts create throwaway Cognito users (`*@saucychef.invalid`);
+  they cost nothing and are listed/deleted with
+  `infra/scripts/cleanup-test-users.mjs` — see `infra/README.md`
+  ("Test users").
 - Bedrock model access (e.g. `us.qwen.qwen3-vl-235b-a22b`) may need to be
   enabled once in the Bedrock console; if the processor fails with a
   model-access error, that is the first thing to check.

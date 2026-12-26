@@ -44,6 +44,27 @@ nonstandard random-suffix names, so find them with
 `aws logs describe-log-groups --log-group-name-prefix saucy-chef-mvp`.
 Tail: `aws logs tail <group> --since 1h --region us-east-1`.
 
+## Test users (Cognito)
+
+The verification scripts (`smoke.mjs`, `multi-image-check.mjs`,
+`delete-check.mjs`, `reprocess.mjs`) create **throwaway Cognito users** in
+the real user pool and sign them in via `ADMIN_USER_PASSWORD_AUTH`, so the
+tests exercise the production auth path. Every scripted user is
+identifiable by its email domain — `*@saucychef.invalid` — while real
+sign-ups use real addresses.
+
+- **Cost: none.** Cognito's Essentials free tier is 50,000 MAUs/month;
+  Advanced Security Features (the separately billed part) are not enabled.
+- As of 2026-12-26 the pool holds ~27 such test users, each with a scripted
+  permanent password and its own leftover recipe rows in the table ("Olive
+  Garden…", "Delete Me Soup", failed carbonaras).
+- List / delete them (deleting the user leaves its table rows — purge those
+  separately if you want a fully clean table):
+  ```
+  node scripts/cleanup-test-users.mjs            # dry run
+  node scripts/cleanup-test-users.mjs --delete   # remove the accounts
+  ```
+
 ## Scripts
 
 - `scripts/deploy.sh` — two-phase deploy (see "CORS" below for why)
