@@ -76,7 +76,7 @@ export default function RecipeDetailScreen() {
       </p>
       <section className="card">
         <div className="photo-row">
-          <h1>{detail.doc?.title || 'Recipe'}</h1>
+          <h1>{detail.name || detail.doc?.title || 'Recipe'}</h1>
           <StatusChip state={chipState as ChipState} />
         </div>
         {detail.statusMessage && <div className="photo-status">{detail.statusMessage}</div>}

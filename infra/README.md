@@ -60,6 +60,9 @@ Tail: `aws logs tail <group> --since 1h --region us-east-1`.
 - `scripts/delete-check.mjs` — DELETE /recipes/{id}: foreign 404, idempotent
   double delete, manifest hides the deleted entry, GET still returns it with
   status `deleted` (fabricated table row, no OCR cost)
+- `scripts/reprocess.mjs <recipeId> <userId>` — resets a failed/stuck
+  recipe to pending and async-invokes the processor again (used to repair
+  the 2026-12-26 carbonara failures after the ingredient sanitizer shipped).
 - `scripts/status.sh` — stack status, outputs.json, Amplify job status
 - `scripts/write-outputs.mjs` — flattens cdk-outputs.json into
   `outputs.json` (keys exactly: apiUrl, userPoolId, userPoolWebClientId,
@@ -223,3 +226,11 @@ Idle-month estimates (nothing running, all on-demand, us-east-1 list prices):
 - **Total: <$2/month for light MVP usage, excluding Bedrock OCR calls** (the
   only genuinely usage-metered line item), plus the CDK bootstrap S3/buckets
   (pennies).
+
+## Next steps, TODOs
+- Checkout [z.ai](https://docs.z.ai/api-reference/introduction) and glm-ocr model for parsing recipes
+- The interaction model is goofy: clean up UX
+- Add phone app
+- Design
+- Chat interactions
+- Testing

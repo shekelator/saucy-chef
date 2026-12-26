@@ -37,6 +37,8 @@ export type RecipeStatus = 'pending' | 'ready' | 'failed' | 'deleted';
 
 /** One entry of GET /recipes/manifest */
 export interface RecipeManifestEntry {
+  /** Server-assigned unique display name (doc.title untouched); null until ready. */
+  name: string | null;
   recipeId: string;
   version: number;
   status: RecipeStatus;
@@ -50,6 +52,8 @@ export interface ManifestResponse {
 
 /** GET /recipes/{recipeId} */
 export interface RecipeDetail {
+  /** Server-assigned unique display name; null until ready. */
+  name: string | null;
   recipeId: string;
   status: RecipeStatus;
   statusMessage?: string;

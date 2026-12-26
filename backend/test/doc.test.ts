@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { DocError, normalizeOcrDoc, validateDoc } from "../src/lib/doc.js";
+
+const fixture = (name: string): string =>
+  readFileSync(new URL(`./fixtures/${name}.txt`, import.meta.url), "utf8");
 
 const validDoc = {
   schemaVersion: 1,
@@ -100,5 +104,46 @@ describe("doc size limit", () => {
   it("accepts a doc just under the limit", () => {
     const big = { ...validDoc, notes: ["x".repeat(99 * 1024)] };
     expect(validateDoc(big)).toBeTruthy();
+  });
+});
+
+describe("normalizeOcrDoc sanitization (production failure, 2026-12-26)", () => {
+  // Two deployed recipes failed with "doc.ingredients[6].item must be a
+  // non-empty string" because the model intermittently emits ingredient
+  // lines with an empty item. Salvage/drop instead of failing.
+  const base = { schemaVersion: 1 };
+
+  it("salvages an empty item from unit or note, drops and annotates the rest", () => {
+    const doc = normalizeOcrDoc({
+      ...base,
+      title: "Soup",
+      ingredients: [
+        { quantity: "1/4 cup", unit: "grated parmesan", item: "", note: null }, // unit -> item
+        { quantity: "2", unit: null, item: "", note: "fresh flat leaf parsley, chopped" }, // note -> item
+        { quantity: "to taste", unit: null, item: "", note: null }, // unrecoverable -> dropped
+        "Garnish", // a bare string line becomes a plain item
+      ],
+      steps: ["boil", 2, null], // numbers coerce, nulls drop
+      notes: [],
+    });
+    expect(doc.ingredients).toEqual([
+      { quantity: "1/4 cup", unit: null, item: "grated parmesan", note: null },
+      { quantity: "2", unit: null, item: "fresh flat leaf parsley, chopped", note: null },
+      { quantity: null, unit: null, item: "Garnish", note: null },
+    ]);
+    const dropTexts = doc.annotations
+      .map((a) => a.text)
+      .filter((t) => t.startsWith("dropped"));
+    expect(dropTexts).toHaveLength(2);
+    expect(dropTexts.some((t) => t.includes('"to taste"'))).toBe(true); // the lost line is recorded
+    expect(dropTexts.some((t) => t.includes("unreadable step"))).toBe(true);
+  });
+
+  it("parses the real two-page carbonara reply captured via probe-ocr.mjs", () => {
+    const doc = normalizeOcrDoc(JSON.parse(fixture("missing-item-pair")));
+    expect(doc.title).toMatch(/carbonara/i);
+    expect(doc.ingredients.length).toBeGreaterThan(8);
+    expect(doc.steps.length).toBeGreaterThan(5);
+    expect(doc.sourceUrl).toContain("fifteenspatulas");
   });
 });
