@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
-import { deleteRecipe, getRecipe } from '../api';
+import { deleteRecipe, getRecipe, markRecipeMade } from '../api';
 import type { RecipeDetail } from '../types';
 import { docToMarkdown } from '../markdown';
 import StatusChip, { type ChipState } from './StatusChip';
@@ -20,6 +20,7 @@ export default function RecipeDetailScreen() {
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const [marking, setMarking] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,6 +52,26 @@ export default function RecipeDetailScreen() {
     }
   }
 
+  /** "I made this!" — optimistic local update; same-day repeats don't double-count. */
+  async function onMade() {
+    if (detail === null || marking) return;
+    setMarking(true);
+    try {
+      const res = await markRecipeMade(detail.recipeId);
+      setDetail((prev) => {
+        if (prev === null) return prev;
+        const dates = prev.madeDates ?? [];
+        const last = dates[dates.length - 1]?.slice(0, 10);
+        const updated = last === res.lastMade.slice(0, 10) ? dates : [...dates, res.lastMade];
+        return { ...prev, madeDates: updated, lastMade: res.lastMade };
+      });
+    } catch (err) {
+      setError(err);
+    } finally {
+      setMarking(false);
+    }
+  }
+
   if (error) {
     return (
       <div className="home">
@@ -68,6 +89,11 @@ export default function RecipeDetailScreen() {
   const chipState = detail.status === 'ready' ? 'ready' : detail.status === 'deleted' ? 'deleted' : detail.status === 'failed' ? 'failed' : 'processing';
   const images = detail.imageUrls ?? {};
   const imageEntries = Object.entries(images).filter(([, url]) => typeof url === 'string' && url !== '');
+  const dates = detail.madeDates ?? [];
+  const lastMade = detail.lastMade ?? null;
+  const madeLabel = lastMade
+    ? `made ${lastMade.slice(0, 10)}${dates.length > 1 ? ` · ${dates.length} times` : ''}`
+    : '';
 
   return (
     <div className="home">
@@ -77,12 +103,21 @@ export default function RecipeDetailScreen() {
       <section className="card">
         <div className="photo-row">
           <h1>{detail.name || detail.doc?.title || 'Recipe'}</h1>
-          <StatusChip state={chipState as ChipState} />
+          {/* ready needs no badge — the made-date conveys the useful part */}
+          {chipState !== 'ready' && <StatusChip state={chipState as ChipState} />}
         </div>
+        {chipState === 'ready' && (
+          <div className="made-row">
+            <button type="button" className="button primary" onClick={() => void onMade()} disabled={marking}>
+              {marking ? 'Marking…' : 'I made this!'}
+            </button>
+            <span className="muted">{madeLabel}</span>
+          </div>
+        )}
         {detail.statusMessage && <div className="photo-status">{detail.statusMessage}</div>}
         {detail.status === 'ready' && detail.doc ? (
           <div className="markdown">
-            <ReactMarkdown>{docToMarkdown(detail.doc)}</ReactMarkdown>
+            <ReactMarkdown>{docToMarkdown(detail.doc, { includeTitle: false })}</ReactMarkdown>
           </div>
         ) : (
           <p className="muted">

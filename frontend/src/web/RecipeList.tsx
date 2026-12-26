@@ -50,14 +50,24 @@ export default function RecipeList({ nonce }: { nonce: number }) {
 
   return (
     <ul className="recipe-list">
-      {entries.map((entry) => (
-        <li key={entry.recipeId}>
-          <Link to={`/recipes/${entry.recipeId}`} className="recipe-row">
-            <span className="recipe-row-title">{displayName(entry)}</span>
-            <StatusChip state={chipState(entry)} />
-          </Link>
-        </li>
-      ))}
+      {entries.map((entry) => {
+        const state = chipState(entry);
+        return (
+          <li key={entry.recipeId}>
+            <Link to={`/recipes/${entry.recipeId}`} className="recipe-row">
+              <span className="recipe-row-title">{displayName(entry)}</span>
+              {/* ready is the quiet default — show the last-made date instead */}
+              {state === 'ready' ? (
+                <span className="recipe-meta muted">
+                  {entry.lastMade ? `made ${entry.lastMade.slice(0, 10)}` : ''}
+                </span>
+              ) : (
+                <StatusChip state={state} />
+              )}
+            </Link>
+          </li>
+        );
+      })}
     </ul>
   );
 }

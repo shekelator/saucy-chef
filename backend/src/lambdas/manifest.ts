@@ -9,6 +9,7 @@ const MAX_PAGES = 50;
 export interface ManifestEntry {
   recipeId: string;
   name: string | null;
+  lastMade: string | null;
   version: number;
   status: string;
   deleted: boolean;
@@ -40,6 +41,7 @@ export async function loadManifest(pk: string): Promise<ManifestEntry[]> {
       recipes.push({
         recipeId: recipeIdFromSk(String(item["SK"])),
         name: typeof item["displayName"] === "string" ? item["displayName"] : null,
+        lastMade: typeof item["lastMade"] === "string" ? item["lastMade"] : null,
         version: Number(item["version"] ?? 0),
         status: String(item["status"] ?? "unknown"),
         deleted: item["deleted"] === true,

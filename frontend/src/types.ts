@@ -39,6 +39,8 @@ export type RecipeStatus = 'pending' | 'ready' | 'failed' | 'deleted';
 export interface RecipeManifestEntry {
   /** Server-assigned unique display name (doc.title untouched); null until ready. */
   name: string | null;
+  /** ISO instant of the most recent "I made this!" mark; null if never. */
+  lastMade: string | null;
   recipeId: string;
   version: number;
   status: RecipeStatus;
@@ -59,6 +61,10 @@ export interface RecipeDetail {
   statusMessage?: string;
   version: number;
   doc: RecipeDoc | null;
+  /** Every "I made this!" mark, oldest first. */
+  madeDates?: string[];
+  /** ISO instant of the most recent mark; null if never. */
+  lastMade?: string | null;
   imageKeys: string[];
   /** Presigned GET urls (15 min) for this recipe's own images. */
   imageUrls?: Record<string, string>;

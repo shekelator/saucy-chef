@@ -20,13 +20,20 @@ function ingredientText(ingredient: RecipeIngredient): string {
   return note ? `${withoutNote} (${note})` : withoutNote;
 }
 
-/** Render a RecipeDoc as markdown. Never throws on partial data. */
-export function docToMarkdown(doc: RecipeDoc | null | undefined): string {
+/** Render a RecipeDoc as markdown. Never throws on partial data.
+ * `includeTitle: false` skips the leading `# title` — used on screens that
+ * already render the title as a page heading (which caused the title to
+ * appear twice). */
+export function docToMarkdown(
+  doc: RecipeDoc | null | undefined,
+  opts: { includeTitle?: boolean } = {},
+): string {
   if (!doc) return '_No recipe content yet._';
+  const includeTitle = opts.includeTitle ?? true;
 
   const out: string[] = [];
   const title = line(doc.title);
-  out.push(`# ${title || 'Untitled recipe'}`);
+  if (includeTitle) out.push(`# ${title || 'Untitled recipe'}`);
 
   const meta = [
     doc.servings ? `Servings: ${line(doc.servings)}` : '',

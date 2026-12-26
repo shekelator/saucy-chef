@@ -228,8 +228,9 @@ export class SaucyChefStack extends Stack {
     const manifest = apiFn("Manifest", "manifest");
     const getRecipe = apiFn("GetRecipe", "get-recipe");
     const deleteRecipe = apiFn("DeleteRecipe", "delete-recipe");
+    const madeRecipe = apiFn("MadeRecipe", "made-recipe");
 
-    for (const fn of [uploadUrl, downloadUrls, createRecipe, manifest, getRecipe, deleteRecipe]) {
+    for (const fn of [uploadUrl, downloadUrls, createRecipe, manifest, getRecipe, deleteRecipe, madeRecipe]) {
       table.grantReadWriteData(fn);
     }
     // Presigning is local, but S3 evaluates the signing credentials' IAM
@@ -272,6 +273,7 @@ export class SaucyChefStack extends Stack {
     addRoute("RouteManifest", apigwv2.HttpRouteKey.with("/recipes/manifest", HttpMethod.GET), manifest);
     addRoute("RouteGetRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}", HttpMethod.GET), getRecipe);
     addRoute("RouteDeleteRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}", HttpMethod.DELETE), deleteRecipe);
+    addRoute("RouteMadeRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}/made", HttpMethod.POST), madeRecipe);
 
     // --------------------------------------------------------------- outputs
     // CfnOutput ids match infra/outputs.json keys exactly (deploy uses

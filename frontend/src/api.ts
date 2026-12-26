@@ -107,6 +107,18 @@ export async function deleteRecipe(recipeId: string): Promise<void> {
   await requestCall<void>('DELETE', `/recipes/${encodeURIComponent(recipeId)}`);
 }
 
+/** POST /recipes/{recipeId}/made — "I made this!": records a timestamp.
+ * Same-day repeats are accepted but not double-counted. */
+export async function markRecipeMade(
+  recipeId: string,
+): Promise<{ recipeId: string; lastMade: string }> {
+  return requestCall<{ recipeId: string; lastMade: string }>(
+    'POST',
+    `/recipes/${encodeURIComponent(recipeId)}/made`,
+    {},
+  );
+}
+
 /**
  * Complete one image's upload: presigned S3 POST with `fields` first, the
  * file blob last. iOS Safari may send content-type octet-stream regardless;

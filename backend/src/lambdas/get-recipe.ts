@@ -31,6 +31,8 @@ export const handler = api(async (event: APIGatewayProxyEventV2) => {
       statusMessage: recipe["statusMessage"] ?? null,
       version: recipe["version"],
       doc: recipe["doc"] ?? null,
+      madeDates: Array.isArray(recipe["madeDates"]) ? (recipe["madeDates"] as string[]) : [],
+      lastMade: typeof recipe["lastMade"] === "string" ? recipe["lastMade"] : null,
       imageKeys,
       imageUrls,
     },
