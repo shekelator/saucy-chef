@@ -26,6 +26,7 @@ export const handler = api(async (event: APIGatewayProxyEventV2) => {
     status: 200,
     body: {
       recipeId: recipeIdRaw,
+      name: typeof recipe["displayName"] === "string" ? recipe["displayName"] : null,
       status: recipe["status"],
       statusMessage: recipe["statusMessage"] ?? null,
       version: recipe["version"],

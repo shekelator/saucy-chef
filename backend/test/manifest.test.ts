@@ -30,6 +30,7 @@ describe("GET /recipes/manifest", () => {
     expect(bodyOf(res).recipes).toEqual([
       {
         recipeId: RECIPE_ID,
+        name: null,
         version: 1,
         status: "ready",
         deleted: false,
@@ -37,6 +38,7 @@ describe("GET /recipes/manifest", () => {
       },
       {
         recipeId: "cccccccc-0000-4111-8000-000000000009",
+        name: null,
         version: 1,
         status: "ready",
         deleted: true,

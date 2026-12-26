@@ -82,6 +82,26 @@ multiple JSON-ish fragments where the real object is not first (+ a trailing
 `{"confidence": ...}` junk object), missing closing quote + missing comma +
 raw newline in a string, and no-JSON-at-all (must throw).
 
+## Tools
+
+- `scripts/probe-ocr.mjs <recipeId> <userId> [outPath]` — turns any stored
+  recipe (e.g. a production failure) into the raw OCR reply text:
+  DDB imageKeys -> S3 download -> same sharp pipeline -> Bedrock with the
+  exact prompt. The reply is what you save into `test/fixtures/`.
+- Production failures now log `{"msg":"ocr raw reply", raw: <first 800
+  chars>}` in the processor log group, so no probe run is strictly needed
+  to capture a failure's reply.
+- ingredient/step sanitization: empty-item lines are salvaged (unit or note
+  becomes the item) or dropped with an annotation recording the lost text —
+  the model intermittently emits unreadable lines and one bad line must
+  never fail the whole recipe.
+
+- unique display names: the processor assigns `displayName` on the ready
+  write — an extra paginated RECIPE# query collects the user's existing
+  names; a taken `doc.title` (case/trim-insensitive) gets the first free
+  "(n)" suffix. `doc.title` itself stays as printed. manifest/GET return it
+  as `name`.
+
 ## Notes / decisions made while implementing
 
 - `POST /images/upload-url` also accepts `application/octet-stream` and
