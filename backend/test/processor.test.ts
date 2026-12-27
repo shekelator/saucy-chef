@@ -4,12 +4,13 @@ import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-r
 import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import {
   DynamoDBDocumentClient,
+  QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import sharp from "sharp";
 import { PROMPT } from "../src/lib/ocr.js";
-import { handler } from "../src/lambdas/processor.js";
+import { assignDisplayName, handler } from "../src/lambdas/processor.js";
 import { fixtureDoc } from "./fixtures.shared.js";
 import { RECIPE_ID, TEST_SUB, imageKey } from "./helpers.js";
 
@@ -171,5 +172,28 @@ describe("processor lambda", () => {
     await expect(handler({ userId: "", recipeId: "nope", imageKeys: [] })).rejects.toThrow(
       /bad processor event/,
     );
+  });
+});
+
+describe("assignDisplayName", () => {
+  beforeEach(() => {
+    ddbMock.reset();
+  });
+
+  it("returns the plain title when it is unused", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    expect(await assignDisplayName("u1", { title: "Chili" })).toBe("Chili");
+  });
+
+  it("suffixes duplicates case-insensitively, picking the next free number", async () => {
+    ddbMock.on(QueryCommand).resolves({
+      Items: [
+        { displayName: "chili" },
+        { displayName: "Chili (2)" },
+        { displayName: "other dish (3)" },
+      ],
+    });
+    // case-insensitive match, but the recipe's own casing is preserved
+    expect(await assignDisplayName("u1", { title: "  CHILI " })).toBe("CHILI (3)");
   });
 });

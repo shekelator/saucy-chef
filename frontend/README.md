@@ -73,10 +73,14 @@ npm run lint        # oxlint
       loginMechanism="email">` in `src/main.tsx`, wrapped only when config is
       real. Deployed 2026-12-25 to Amplify (main branch, see
       infra/README.md); config.ts is generated from real values.
-- [x] upload flow: pick photos → presigned upload (form fields then file) →
-      POST /recipes → poll every 2 s, 3 min cap → per-photo chips
-      waiting/uploading/processing/ready/failed + statusMessage, timeout
-      hint. **Real per contract; untested end-to-end (needs deployed API).**
+- [x] upload flow: **staged single-recipe importer** — add photos to a
+      removable staging list (across multiple picker opens, up to 5),
+      nothing uploads until "Import (n)"; one import = one recipe;
+      success/failure leaves a message (with a View link on success) and
+      **clears the staging area** either way. Via `createRecipeFromPhotos`.
+- [x] recipe lists/titles come from the server's unique `name`
+      (manifest entry), removing the client-side per-recipe doc fetch.
+- [x] delete button on the detail page (soft delete; navigates home).
 - [x] manifest list screen with in-memory title cache for ready recipes
       (fetch on load, concurrency 5), chips for pending/failed.
 - [x] detail screen: failed/pending show status; ready renders

@@ -20,6 +20,8 @@ describe("POST /images/upload-url", () => {
     expect(body.upload.url).toContain("https://");
     expect(body.upload.fields["bucket"]).toBe("test-bucket");
     expect(body.upload.fields["key"]).toBe(`users/${TEST_SUB}/images/${body.imageId}`);
+    // the response must carry the canonical key so the client never computes it
+    expect(body.key).toBe(`users/${TEST_SUB}/images/${body.imageId}`);
     const policy = decodePolicy(body.upload.fields["Policy"]);
     expect(policy.conditions).toEqual(
       expect.arrayContaining([

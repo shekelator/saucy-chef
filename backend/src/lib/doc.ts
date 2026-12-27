@@ -156,24 +156,87 @@ interface RawOcrDoc {
   annotations?: unknown;
 }
 
+const MAX_DROP_ANNOTATIONS = 10;
+
+/**
+ * OCR models emit ingredient lines with an empty `item` for section headers
+ * ("Garnish:"), remarks and split entries (seen in production:
+ * "doc.ingredients[6].item must be a non-empty string" failed two real
+ * recipes). Rather than failing whole recipes, salvage what can be
+ * salvaged (unit or note becomes the item), drop the rest with an
+ * annotation recording the lost line.
+ */
+function sanitizeIngredients(raw: unknown, drops: string[]): unknown {
+  if (!Array.isArray(raw)) return []; // missing/invalid -> empty (validateDoc sees a valid list)
+  const out: unknown[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      if (typeof entry === "string" && entry.trim() !== "") {
+        out.push({ quantity: null, unit: null, item: entry.trim(), note: null });
+        continue;
+      }
+      drops.push(`unreadable ingredient line: ${JSON.stringify(entry)?.slice(0, 100)}`);
+      continue;
+    }
+    const e = entry as Record<string, unknown>;
+    const s = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+    let quantity = s(e["quantity"]) || null;
+    let unit = s(e["unit"]) || null;
+    let item = s(e["item"]);
+    let note = s(e["note"]) || null;
+    if (item === "" && unit !== null) { item = unit; unit = null; }
+    if (item === "" && note !== null) { item = note; note = null; }
+    if (item === "") {
+      if (drops.length < MAX_DROP_ANNOTATIONS) {
+        drops.push(`dropped unreadable ingredient line: ${JSON.stringify(e)?.slice(0, 100) ?? "[object]"}`);
+      }
+      continue;
+    }
+    out.push({ quantity, unit, item, note });
+  }
+  return out;
+}
+
+/** Coerce/drop the steps array the same way (models emit numbers sometimes). */
+function sanitizeSteps(raw: unknown, drops: string[]): unknown {
+  if (!Array.isArray(raw)) return []; // missing/invalid -> empty
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry.trim() === "") continue;
+    if (typeof entry === "string") { out.push(entry); continue; }
+    if (typeof entry === "number") { out.push(String(entry)); continue; }
+    if (drops.length < MAX_DROP_ANNOTATIONS) {
+      drops.push(`dropped unreadable step: ${JSON.stringify(entry)?.slice(0, 100) ?? "[?]"}`);
+    }
+  }
+  return out;
+}
+
 /**
  * Accepts the prompt's output shape (`source_url`, `uncertain`) as well as the
  * stored shape (`sourceUrl`, `annotations`), fills schemaVersion=1 and any
  * missing optional field, then validates. Used right after parsing the reply.
+ * Ingredients/steps are sanitized first: unreadable lines become annotations
+ * instead of failing the whole recipe.
  */
 export function normalizeOcrDoc(raw: unknown): RecipeDoc {
   const r = (raw ?? {}) as RawOcrDoc;
+  const obj = (raw ?? {}) as Record<string, unknown>;
+  const drops: string[] = [];
+  const ingredients = sanitizeIngredients(obj["ingredients"], drops);
+  const steps = sanitizeSteps(obj["steps"], drops);
+  const priorAnnotations = Array.isArray(r["annotations"])
+    ? r["annotations"].map((a) => (typeof a === "string" ? a : JSON.stringify(a)))
+    : strArray(r["uncertain"] ?? [], "uncertain");
   const normalized: Record<string, unknown> = {
     schemaVersion: 1,
-    title: (raw as Record<string, unknown>)["title"],
-    servings: (raw as Record<string, unknown>)["servings"],
+    title: obj["title"],
+    servings: obj["servings"],
     sourceUrl: r["sourceUrl"] ?? r["source_url"] ?? null,
-    ingredients: (raw as Record<string, unknown>)["ingredients"] ?? [],
-    steps: (raw as Record<string, unknown>)["steps"] ?? [],
-    notes: (raw as Record<string, unknown>)["notes"] ?? [],
-    annotations: Array.isArray(r["annotations"])
-      ? r["annotations"]
-      : strArray(r["uncertain"] ?? [], "uncertain"),
+    ingredients,
+    steps,
+    notes: obj["notes"] ?? [],
+    annotations: [...priorAnnotations, ...drops.map((d) => ({ target: null, text: d }))],
   };
   return validateDoc(normalized);
 }

@@ -6,7 +6,7 @@ import {
   parseRecipeJson,
   stripControlsInStrings,
 } from "../src/lib/ocr.js";
-import { ParseError } from "../src/lib/ocr.js";
+import { MixedRecipesError, ParseError } from "../src/lib/ocr.js";
 
 const fixture = (name: string): string =>
   readFileSync(new URL(`./fixtures/${name}.txt`, import.meta.url), "utf8");
@@ -125,5 +125,23 @@ Final:
       notes: [],
       annotations: [],
     });
+  });
+});
+
+describe("mixed-recipe detection", () => {
+  it("throws MixedRecipesError with the model's detail", () => {
+    expect(() => parseRecipeDoc(fixture("mixed-recipes"))).toThrowError(
+      "the photos do not look like pages of one recipe",
+    );
+  });
+
+  it("carries the detail through the error object", () => {
+    try {
+      parseRecipeDoc(fixture("mixed-recipes"));
+      expect.unreachable("should have thrown");
+    } catch (err) {
+      expect((err as { name?: string }).name).toBe("MixedRecipesError");
+      expect((err as { detail?: string }).detail).toMatch(/slow-cooker chili/);
+    }
   });
 });

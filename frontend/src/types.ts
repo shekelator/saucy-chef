@@ -33,10 +33,14 @@ export interface RecipeDoc {
   annotations: unknown[];
 }
 
-export type RecipeStatus = 'pending' | 'ready' | 'failed';
+export type RecipeStatus = 'pending' | 'ready' | 'failed' | 'deleted';
 
 /** One entry of GET /recipes/manifest */
 export interface RecipeManifestEntry {
+  /** Server-assigned unique display name (doc.title untouched); null until ready. */
+  name: string | null;
+  /** ISO instant of the most recent "I made this!" mark; null if never. */
+  lastMade: string | null;
   recipeId: string;
   version: number;
   status: RecipeStatus;
@@ -50,11 +54,17 @@ export interface ManifestResponse {
 
 /** GET /recipes/{recipeId} */
 export interface RecipeDetail {
+  /** Server-assigned unique display name; null until ready. */
+  name: string | null;
   recipeId: string;
   status: RecipeStatus;
   statusMessage?: string;
   version: number;
   doc: RecipeDoc | null;
+  /** Every "I made this!" mark, oldest first. */
+  madeDates?: string[];
+  /** ISO instant of the most recent mark; null if never. */
+  lastMade?: string | null;
   imageKeys: string[];
   /** Presigned GET urls (15 min) for this recipe's own images. */
   imageUrls?: Record<string, string>;
@@ -69,6 +79,9 @@ export interface UploadUrlRequest {
 /** POST /images/upload-url response */
 export interface UploadUrlResponse {
   imageId: string;
+  /** Canonical S3 key for the image; send it verbatim in imageKeys (the
+   * client must never compute the user prefix itself). */
+  key: string;
   upload: {
     url: string;
     /** S3 presigned POST form fields; the file must be the last form field. */

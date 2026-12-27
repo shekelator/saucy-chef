@@ -277,6 +277,15 @@ h1 {
   border: 1px solid color-mix(in srgb, var(--chip-failed) 40%, var(--border));
 }
 
+.banner-ok {
+  border-left: 4px solid #2e7d32;
+}
+.upload-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
 .banner-error .button {
   align-self: flex-start;
 }
@@ -310,4 +319,15 @@ h1 {
   height: auto;
   border-radius: 10px;
   border: 1px solid var(--border);
+}
+
+.made-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0;
+  flex-wrap: wrap;
+}
+.recipe-meta {
+  font-size: 0.9em;
 }

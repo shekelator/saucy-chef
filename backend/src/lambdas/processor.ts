@@ -11,12 +11,12 @@ import {
   type ContentBlock,
 } from "@aws-sdk/client-bedrock-runtime";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { TransactWriteCommand, UpdateCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import sharp from "sharp";
 import { isUuid } from "../lib/uuid.js";
 import { ddb, recipeSk, snapshotSk, tableName, userPk } from "../lib/table.js";
 import { requireEnv } from "../lib/env.js";
-import { PROMPT, parseRecipeDoc } from "../lib/ocr.js";
+import { MixedRecipesError, PROMPT, parseRecipeDoc } from "../lib/ocr.js";
 
 const region = process.env.AWS_REGION || "us-east-1";
 const s3 = new S3Client({ region, retryMode: "adaptive" });
@@ -45,17 +45,49 @@ export const handler = async (event: ProcessorEvent): Promise<void> => {
     throw new Error("bad processor event");
   }
 
+  let rawText = ""; // kept for the failure log (parse/validation debugging)
+
   try {
+    console.log(JSON.stringify({ msg: "ocr start", recipeId, images: imageKeys.length }));
     const images = await readAndResizeImages(imageKeys);
     const text = await transcribe(images);
+    rawText = text;
     const doc = parseRecipeDoc(text);
+    console.log(
+      JSON.stringify({
+        msg: "ocr parsed",
+        recipeId,
+        title: doc.title ?? "(no title)",
+        ingredients: Array.isArray(doc.ingredients) ? doc.ingredients.length : 0,
+        steps: Array.isArray(doc.steps) ? doc.steps.length : 0,
+      }),
+    );
     await saveSuccess(userId, recipeId, doc, imageKeys);
+    console.log(JSON.stringify({ msg: "ocr saved", recipeId, status: "ready" }));
   } catch (err) {
     if ((err as { name?: string }).name === "TransactionCanceledException") {
       // The write's condition failed: the pending item is gone/advanced, so
       // someone else already finished this recipe. Leave their write alone.
       console.warn(`processor: update condition failed for ${recipeId}, skipping`);
       return;
+    }
+    if (err instanceof MixedRecipesError) {
+      console.warn(JSON.stringify({ msg: "ocr mixed recipes", recipeId, detail: err.detail }));
+      await markFailed(
+        userId,
+        recipeId,
+        new Error(
+          `The photos don't look like pages of one recipe — ${err.detail}. Please re-upload the photos of a single recipe together.`,
+        ),
+      );
+      return;
+    }
+    if (rawText) {
+      // Log the raw reply (truncated) so parse/validation failures can be
+      // reproduced offline as text fixtures — backend/scripts/probe-ocr.mjs.
+      console.warn(
+        JSON.stringify({ msg: "ocr raw reply", recipeId, chars: rawText.length, raw: rawText.slice(0, 800) }),
+      );
     }
     console.error(`processor failed for ${recipeId}:`, err);
     await markFailed(userId, recipeId, err);
@@ -102,6 +134,16 @@ async function transcribe(images: Uint8Array[]): Promise<string> {
           ?.content ?? [];
       const text = blocks.map((b) => b.text ?? "").join("");
       if (text === "") throw new Error("empty reply from OCR model");
+      console.log(
+        JSON.stringify({
+          msg: "ocr transcribed",
+          model: requireEnv("OCR_MODEL_ID"),
+          attempt,
+          inputTokens: (res as { usage?: { inputTokens?: number } }).usage?.inputTokens,
+          outputTokens: (res as { usage?: { outputTokens?: number } }).usage?.outputTokens,
+          replyChars: text.length,
+        }),
+      );
       return text;
     } catch (err) {
       lastError = err;
@@ -136,6 +178,7 @@ async function saveSuccess(
   imageKeys: string[],
 ): Promise<void> {
   const now = new Date().toISOString();
+  const displayName = await assignDisplayName(userId, doc);
   await ddb.send(
     new TransactWriteCommand({
       TransactItems: [
@@ -144,12 +187,13 @@ async function saveSuccess(
             TableName: tableName(),
             Key: { PK: userPk(userId), SK: recipeSk(recipeId) },
             UpdateExpression:
-              "SET #v = :one, #st = :ready, #doc = :doc, #ua = :now REMOVE #sm",
+              "SET #v = :one, #st = :ready, #doc = :doc, #name = :name, #ua = :now REMOVE #sm",
             ConditionExpression: "#v = :zero AND #st = :pending",
             ExpressionAttributeNames: {
               "#v": "version",
               "#st": "status",
               "#doc": "doc",
+              "#name": "displayName",
               "#ua": "updatedAt",
               "#sm": "statusMessage",
             },
@@ -159,6 +203,7 @@ async function saveSuccess(
               ":pending": "pending",
               ":ready": "ready",
               ":doc": doc,
+              ":name": displayName,
               ":now": now,
             },
           },
@@ -181,8 +226,56 @@ async function saveSuccess(
   );
 }
 
-/** Unconditional failure write; errors here are swallowed (best effort). */
-async function markFailed(userId: string, recipeId: string, cause: unknown): Promise<void> {
+/**
+ * A display name unique among the user's current recipes. Recipes re-uploaded
+ * with the same dish keep the printed `doc.title` untouched; the suffix
+ * ("Title (2)", "(3)", ...) lands only in `displayName` (manifest/GET return
+ * it as `name`). Case- and trim-insensitive match, numeric suffixes preferred.
+ */
+export async function assignDisplayName(userId: string, doc: unknown): Promise<string> {
+  const title = typeof (doc as { title?: unknown })?.title === "string"
+    ? (doc as { title: string }).title.trim()
+    : "Recipe";
+  const names = await existingDisplayNames(userId);
+  const key = (s: string) => s.toLowerCase();
+  if (!names.has(key(title))) return title;
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${title} (${n})`;
+    if (!names.has(key(candidate))) {
+      console.log(JSON.stringify({ msg: "displayName suffixed", base: title, name: candidate }));
+      return candidate;
+    }
+  }
+  return `${title} (${Date.now()})`;
+}
+
+async function existingDisplayNames(userId: string): Promise<Set<string>> {
+  const names = new Set<string>();
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+  for (let page = 0; page < 50; page++) {
+    const res = await ddb.send(
+      new QueryCommand({
+        TableName: tableName(),
+        KeyConditionExpression: "#pk = :pk AND begins_with(#sk, :prefix)",
+        ExpressionAttributeNames: { "#pk": "PK", "#sk": "SK" },
+        ExpressionAttributeValues: { ":pk": userPk(userId), ":prefix": "RECIPE#" },
+        ProjectionExpression: "displayName",
+        ExclusiveStartKey: exclusiveStartKey,
+        Limit: 200,
+      }),
+    );
+    for (const item of res.Items ?? []) {
+      const name = item["displayName"];
+      if (typeof name === "string" && name !== "") names.add(name.toLowerCase());
+    }
+    const lastKey = res.LastEvaluatedKey as Record<string, unknown> | undefined;
+    if (!lastKey) break;
+    exclusiveStartKey = lastKey;
+  }
+  return names;
+}
+
+/** Unconditional failure write; errors here are swallowed (best effort). */async function markFailed(userId: string, recipeId: string, cause: unknown): Promise<void> {
   try {
     await ddb.send(
       new UpdateCommand({

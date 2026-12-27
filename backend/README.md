@@ -12,6 +12,9 @@ file wins over anything written here.
   - `create-recipe.ts` — POST /recipes (validate + create pending item + async invoke processor)
   - `manifest.ts` — GET /recipes/manifest
   - `get-recipe.ts` — GET /recipes/{recipeId}
+  - `delete-recipe.ts` — DELETE /recipes/{recipeId} (soft delete: `status: deleted`
+    + `deletedAt`, removes `doc`/`statusMessage`; snapshots untouched, S3 images
+    left for account deletion; idempotent)
   - `processor.ts` — the async OCR processor (separate Lambda entry point; event
     `{userId, recipeId, imageKeys}`)
   Shared logic lives in `src/lib/`: API event helpers (`api.ts`, incl. JWT
@@ -37,7 +40,9 @@ file wins over anything written here.
 - [x] `GET /recipes/{recipeId}` handler (owner check, presigned imageUrls)
 - [x] processor Lambda (S3 → sharp resize/jpg → Bedrock Converse → parse
   ladder → validate → transact update + snapshot; failures → status failed)
-- [x] vitest suite green (`npx vitest run`, 67 tests in 8 files)
+- [x] `DELETE /recipes/{recipeId}` handler (soft delete, idempotent,
+  attribute_exists condition maps to 403-safe 404)
+- [x] vitest suite green (`npx vitest run`, 73 tests in 9 files)
 
 ## Env vars the Lambda functions expect (infra must set them)
 
@@ -76,6 +81,26 @@ Fixture coverage (`test/fixtures/`): clean, ```json fenced, prose around,
 multiple JSON-ish fragments where the real object is not first (+ a trailing
 `{"confidence": ...}` junk object), missing closing quote + missing comma +
 raw newline in a string, and no-JSON-at-all (must throw).
+
+## Tools
+
+- `scripts/probe-ocr.mjs <recipeId> <userId> [outPath]` — turns any stored
+  recipe (e.g. a production failure) into the raw OCR reply text:
+  DDB imageKeys -> S3 download -> same sharp pipeline -> Bedrock with the
+  exact prompt. The reply is what you save into `test/fixtures/`.
+- Production failures now log `{"msg":"ocr raw reply", raw: <first 800
+  chars>}` in the processor log group, so no probe run is strictly needed
+  to capture a failure's reply.
+- ingredient/step sanitization: empty-item lines are salvaged (unit or note
+  becomes the item) or dropped with an annotation recording the lost text —
+  the model intermittently emits unreadable lines and one bad line must
+  never fail the whole recipe.
+
+- unique display names: the processor assigns `displayName` on the ready
+  write — an extra paginated RECIPE# query collects the user's existing
+  names; a taken `doc.title` (case/trim-insensitive) gets the first free
+  "(n)" suffix. `doc.title` itself stays as printed. manifest/GET return it
+  as `name`.
 
 ## Notes / decisions made while implementing
 
