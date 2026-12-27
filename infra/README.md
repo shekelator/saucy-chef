@@ -15,9 +15,12 @@ file wins over anything written here.
 
 Cognito user pool (`saucy-chef-mvp`, email sign-up, self sign-up, no MFA)
 + app client (`saucy-chef-web`: SRP / USER_PASSWORD /
-ADMIN_USER_PASSWORD / refresh flows) · six Lambda functions bundled from
+ADMIN_USER_PASSWORD / refresh flows) · Lambda functions bundled from
 `../backend/src/` with NodejsFunction (`upload-url`, `download-urls`,
-`create-recipe`, `manifest`, `get-recipe` on x86_64 + `processor` on ARM_64)
+`create-recipe`, `manifest`, `get-recipe`, `search-semantic`, `update-recipe`,
+`chat`, `recipe-tools` on x86_64 + `processor`, `embed-recipe` on ARM_64;
+*search-semantic/update-recipe/chat/recipe-tools/embed-recipe are part of the
+chat phase — built, not yet deployed*)
 · API Gateway HTTP API (`hod1li1e3f`) with Cognito JWT authorizer + CORS
 · one on-demand DynamoDB table (PK/SK) · one versioned, encrypted,
 public-access-blocked S3 bucket · `create-recipe` -> async `processor`

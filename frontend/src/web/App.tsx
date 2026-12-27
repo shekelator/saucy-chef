@@ -4,6 +4,7 @@ import { useAuthenticator } from '@aws-amplify/ui-react';
 import { Routes, Route, Link } from 'react-router-dom';
 import HomeScreen from './HomeScreen';
 import RecipeDetailScreen from './RecipeDetailScreen';
+import ChatScreen from './ChatScreen';
 import { isConfigured } from '../config';
 
 function Header() {
@@ -16,6 +17,9 @@ function Header() {
       </Link>
       <div className="app-header-right">
         {email && <span className="app-user">{email}</span>}
+        <Link to="/chat" className="button subtle">
+          Chat
+        </Link>
         {signOut && (
           <button type="button" className="button subtle" onClick={() => void signOut()}>
             Sign out
@@ -42,6 +46,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<HomeScreen />} />
           <Route path="/recipes/:recipeId" element={<RecipeDetailScreen />} />
+          <Route path="/chat" element={<ChatScreen />} />
           <Route path="*" element={<p>Page not found.</p>} />
         </Routes>
       </main>

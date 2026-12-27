@@ -1,8 +1,13 @@
-# API + data contract (v1, MVP)
+# API + data contract (v2, chat phase: vector search + versioned edits + chat; voice pending)
 
 The single source of truth binding `infra/`, `backend/` and `frontend/`.
 Anything not written here is not part of the MVP. Changes here must be
 reflected in all three READMEs.
+
+> v2 status (Dec 26, 2026): vector search, notes/annotations edits and the
+> text chat screen are implemented (chat steps 1-4 of the approved plan);
+> the voice session (step 5) is pending its own contract section. The v1
+> MVP sections below are unchanged and still enforced.
 
 ## Stack
 
@@ -16,7 +21,7 @@ reflected in all three READMEs.
 
 | Item | PK | SK | attributes |
 | --- | --- | --- | --- |
-| Current recipe | `USER#<sub>` | `RECIPE#<recipeId>` | `version` (int, starts at 1, pending item = 0), `status` (`pending`\|`ready`\|`failed`\|`deleted`), `doc` (object, null until ready), `displayName` (unique per user, the list's `name`), `madeDates` (list of ISO instants) + `lastMade`, `imageKeys` (string list), `statusMessage` (string), `createdAt`, `updatedAt`, `mutationId` |
+| Current recipe | `USER#<sub>` | `RECIPE#<recipeId>` | `version` (int, starts at 1, pending item = 0), `status` (`pending`\|`ready`\|`failed`\|`deleted`), `doc` (object, null until ready), `displayName` (unique per user, the list's `name`), `madeDates` (list of ISO instants) + `lastMade`, `imageKeys` (string list), `statusMessage` (string), `createdAt`, `updatedAt`, `mutationId` (last applied mutation; chat step 2), `embedding` (512 floats — vector step 1), `embeddedVersion`, `embeddingModel`, `vectorDimensions`, `vecOwner` (= `sub`; the vector index's HASH search key — set only by the embedder/search, never trusted from requests) |
 
 Snapshots (`SK = VER#<recipeId>#<6-digit version>`, immutable copy of the doc + imageKeys + version) are written for every doc version including version 1. IDs are uuid v4, generated client-side. `doc` follows the plan schema (schemaVersion 1, title, servings, sourceUrl, ingredients[{quantity,unit,item,note}], steps[], notes[], annotations[]) and must be validated on every write; reject over 100 KB.
 
@@ -29,7 +34,21 @@ Snapshots (`SK = VER#<recipeId>#<6-digit version>`, immutable copy of the doc + 
 - `POST /recipes/{recipeId}/made` — "I made this!": appends an ISO timestamp to the recipe's `madeDates` list and updates `lastMade`. Same calendar-day marks are refused by condition and answered idempotently with the existing state (no double-count); 404 for missing/foreign/deleted recipes. Manifest entries and GET carry `lastMade` (GET also the full `madeDates`). The front page shows the last-made date instead of a status badge, and detail pages show the count + last date.
 - `POST /images/download-urls` — body `{keys: [...]}`, each must be under the caller's prefix; returns `{<key>: <url>}`.
 - `DELETE /recipes/{recipeId}` — soft-deletes the caller's recipe: sets status `deleted` + `deletedAt`, removes `doc`; snapshots stay (immutable history) and S3 images are left for account deletion. Idempotent (200 again on repeat). A `deleted` recipe vanishes from the client's list but stays retrievable via GET (status `deleted`). Idempotent and 404 for missing/foreign recipes, like GET.
-- No PUT/search endpoints in the MVP.
+- `PUT /recipes/{recipeId}` (chat step 2) — structured patch ops on the caller's ready recipe: `{expectedVersion, mutationId, ops: [{op: add|edit|remove, kind: "notes"|"annotations", index?, target?, text?}]}`. Applies ops server-side (model/clients never rewrite whole docs), re-validates + 100 KB cap, then one `TransactWriteItems`: condition `version = expectedVersion AND status = "ready"` + immutable snapshot for the new version. `mutationId` (≤64 chars) is idempotent: a retry matching the last applied one returns the stored state (`retried: true`). On conflict: 409 `{message, currentVersion}`. Ingredient/step patches are deliberately deferred to a later phase. Annotation targets: `recipe | ingredient:<n> | step:<n>`; per-op text ≤ 2000 chars; ≤ 20 ops per request.
+- `POST /search/semantic` (vector step 1) — `{query (≤500 chars), limit (1..50, default 10)}`. Embeds the query with Titan (EMBED_MODEL_ID, config-swappable CDK param `embedModelId`, default `amazon.titan-embed-text-v2:0`), runs `SearchVectors` on the table's `recipeVectors` vector index with the HASH condition `vecOwner = <verified sub>` (vecOwner is NOT an IAM boundary — dynamodb:SearchVectors is not scoping by LeadingKeys, so only search/embed Lambdas hold the action and always pin the sub), joins hits to current items and drops deleted/non-ready/foreign. Returns `{results: [{recipeId, score (COSINE distance, 6 dp), name}]}`. 503 while the index is still building ("ACTIVE ≠ ready"). Eventual consistency: a just-saved recipe can lag its embedding by seconds — clients and tools fall back to keyword matching.
+- `POST /chat` (chat step 4) — stateless single-turn assistant for the SPA: `{messages: [{role: user|assistant, content: string}(≤40 entries, content ≤4000 chars, first+last from user)]}` → `{reply, stoppedEarly}`. The Bedrock text model is config-swappable (CDK param `chatModelId`, default `global.anthropic.claude-sonnet-5-6` — verify callable in this account; swap via `cdk deploy -c chatModelId=<id>`). Bounded loop: ≤3 Bedrock roundtrips, ≤5 tool calls/turn, reply ≤1500 tokens (stays inside HTTP API's 29 s limit; if profiling says otherwise, move this route to WebSocket). The chat Lambda has NO DynamoDB permissions — every data access goes through the internal `recipe-tools` Lambda with the verified sub. Conversation history is the client's (no chat persistence in phase 1).
+
+## recipe-tools (internal Lambda; invoked by chat, later the voice proxy — never routed)
+
+The ONLY data path a model session has. Input `{sub, callId, tool, args}`; `sub` = the Cognito sub verified upstream (client never passes it via the body), `callId` becomes the mutation's `mutationId` so a retried tool call applies once. Every tool scopes by `PK = USER#<sub>` and answers not-found for foreign/missing/deleted recipes (same rule everywhere). Envelope for callers: `{ok, result}` or `{ok: false, code, message}`. Deliberately absent, permanently: anything destructive (delete/restore/account ops).
+
+- `search_recipes(query, limit≤10)` — semantic search, with a keyword fallback over display names when the index is not ready (503) or empty; response `{mode: semantic|keyword, recipes: [...]}`
+- `list_recipes()` — ready recipes (recipeId, name, lastMade), cap 200 + `total` + `truncated`
+- `get_recipe(recipeId)` — full doc + name/version/lastMade/madeDates
+- `add_note(recipeId, text)` / `add_annotation(recipeId, text, target?)` — self-versioned write through the shared mutation core (reads current version, retries on a lost race), then `retried`/`version`
+- `mark_made(recipeId)` — same-day idempotent "I made this!"
+
+Embedding pipeline (vector step 1): the table's stream feeds `embed-recipe` (NEW_AND_OLD_IMAGES). A ready current-recipe change embeds the doc (title/ingredients/steps/notes/annotations text, ≤24k chars) and stamps `embedding`/`embeddedVersion`/`embeddingModel`/`vectorDimensions`/`vecOwner` conditionally (`version AND status ready` — a lost condition is a skip, not an error). Soft-deleted recipes get the embedding fields REMOVEd (they leave the index). Snapshots (`VER#…`) never embed. `embeddedVersion === version` is the loop guard. Batch failures are reported per record; the event source mapping DLQ (`EmbedDlq`) + alarm catch persistent failures and `backend/scripts/backfill-embed.mjs` re-embeds (idempotent). Deploy gate: `backend/scripts/vector-check.mjs --wait` (index ACTIVE → real `SearchVectors` → owner-leak check).
 
 ## Processor (async Lambda, S3 + Bedrock)
 

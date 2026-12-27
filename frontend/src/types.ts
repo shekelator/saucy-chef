@@ -91,3 +91,50 @@ export interface UploadUrlResponse {
 
 /** POST /images/download-urls response: { <key>: <url> } */
 export type DownloadUrlsResponse = Record<string, string>;
+
+// ---------------------------------------------------------------------------
+// Chat + search (chat steps 1-4)
+// ---------------------------------------------------------------------------
+
+/** POST /search/semantic — one hit. `score` is the vector distance (COSINE:
+ lower is closer). */
+export interface SemanticSearchHit {
+  recipeId: string;
+  score: number;
+  name: string | null;
+}
+
+export interface SemanticSearchResponse {
+  results: SemanticSearchHit[];
+}
+
+/** One transcript bubble of the text chat screen (POST /chat). */
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/** POST /chat response. `stoppedEarly` = the loop's tool budget ran out. */
+export interface ChatResponseBody {
+  reply: string;
+  stoppedEarly: boolean;
+}
+
+/** PUT /recipes/{recipeId} (notes + annotations patching, phase 1). */
+export interface RecipePatchOp {
+  op: 'add' | 'edit' | 'remove';
+  kind: 'notes' | 'annotations';
+  /** 0-based index for edit/remove. */
+  index?: number;
+  /** Annotation target: recipe | ingredient:<n> | step:<n> (annotations only). */
+  target?: string | null;
+  text?: string;
+}
+
+export interface RecipePatchResponse {
+  recipeId: string;
+  /** true when the mutationId had already been applied (idempotent retry). */
+  retried: boolean;
+  version: number;
+  doc: RecipeDoc;
+}
