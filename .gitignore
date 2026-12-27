@@ -9,5 +9,7 @@ coverage/
 cdk.out/
 cdk.context.json
 infra/outputs.json
+infra/bin/*.js
+infra/lib/*.js
 .DS_Store
 *.log
