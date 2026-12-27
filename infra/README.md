@@ -247,11 +247,3 @@ Idle-month estimates (nothing running, all on-demand, us-east-1 list prices):
 - **Total: <$2/month for light MVP usage, excluding Bedrock OCR calls** (the
   only genuinely usage-metered line item), plus the CDK bootstrap S3/buckets
   (pennies).
-
-## Next steps, TODOs
-- Checkout [z.ai](https://docs.z.ai/api-reference/introduction) and glm-ocr model for parsing recipes
-- The interaction model is goofy: clean up UX
-- Add phone app
-- Design
-- Chat interactions
-- Testing
