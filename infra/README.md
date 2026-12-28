@@ -15,9 +15,12 @@ file wins over anything written here.
 
 Cognito user pool (`saucy-chef-mvp`, email sign-up, self sign-up, no MFA)
 + app client (`saucy-chef-web`: SRP / USER_PASSWORD /
-ADMIN_USER_PASSWORD / refresh flows) · six Lambda functions bundled from
+ADMIN_USER_PASSWORD / refresh flows) · Lambda functions bundled from
 `../backend/src/` with NodejsFunction (`upload-url`, `download-urls`,
-`create-recipe`, `manifest`, `get-recipe` on x86_64 + `processor` on ARM_64)
+`create-recipe`, `manifest`, `get-recipe`, `search-semantic`, `update-recipe`,
+`chat`, `recipe-tools` on x86_64 + `processor`, `embed-recipe` on ARM_64;
+*search-semantic/update-recipe/chat/recipe-tools/embed-recipe are part of the
+chat phase — built, not yet deployed*)
 · API Gateway HTTP API (`hod1li1e3f`) with Cognito JWT authorizer + CORS
 · one on-demand DynamoDB table (PK/SK) · one versioned, encrypted,
 public-access-blocked S3 bucket · `create-recipe` -> async `processor`
@@ -159,7 +162,8 @@ console-style regexp rule is the one deployed.
 native sharp for linux-arm64 (glibc + musl) instead of the host Darwin
 binaries. Verified in `cdk.out` after synth: the processor zip carries
 `@img/sharp-linux-arm64` and `@img/sharp-libvips-linux-arm64` (and musl
-variants), no darwin binaries. Lambda runtime `nodejs22.x`.
+variants), no darwin binaries. Lambda runtime `nodejs26.x`
+(Node 26 active LTS; upgraded from nodejs22.x in Dec 2026 — `Runtime.NODEJS_26_X`).
 
 A shared `LogGroup` per function group (one week retention, both created
 explicitly, passed via `logGroup`) is used instead of

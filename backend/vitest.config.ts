@@ -14,6 +14,9 @@ export default defineConfig({
       BUCKET_NAME: "test-bucket",
       PROCESSOR_FUNCTION_NAME: "processor-fn",
       OCR_MODEL_ID: "test-model",
+      EMBED_MODEL_ID: "embed-model",
+      CHAT_MODEL_ID: "chat-model",
+      TOOLS_FUNCTION_NAME: "tools-fn",
     },
   },
 });

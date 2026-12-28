@@ -17,10 +17,22 @@ file wins over anything written here.
     left for account deletion; idempotent)
   - `processor.ts` — the async OCR processor (separate Lambda entry point; event
     `{userId, recipeId, imageKeys}`)
+  - `embed-recipe.ts` — stream-triggered embedder (vector step 1): ready
+    current-recipe changes are embedded with Titan and stamped
+    `embedding`/`embeddedVersion`/`embeddingModel`/`vecOwner`; soft-deleted
+    recipes have the embedding fields removed (they leave the vector index);
+    pending/failed/snapshot records skipped; per-record failures reported
+    (`batchItemFailures`), condition races logged and ignored
+  - `search-semantic.ts` — POST /search/semantic (vector step 1): embeds the
+    query, runs `SearchVectors` on `recipeVectors` with the HASH condition
+    pinned to the verified sub, joins hits to current items, drops
+    deleted/not-ready; 503 while the index is still building
   Shared logic lives in `src/lib/`: API event helpers (`api.ts`, incl. JWT
   `sub` extraction and key-prefix checks), table access (`table.ts`),
   presigning (`presign.ts`), doc schema validation/normalization (`doc.ts`),
-  the transcription prompt + JSON-repair ladder (`ocr.ts`), uuid, env.
+  the transcription prompt + JSON-repair ladder (`ocr.ts`), embedding
+  (`embed.ts`: index text builder + Titan call; `vecOwner` is NOT an IAM
+  boundary — every search pins it from the token), uuid, env.
 - `test/` — vitest unit tests; AWS SDK calls are mocked with
   `aws-sdk-client-mock`; `test/fixtures/*.txt` are model-output fixtures.
   Real behavior is covered by the e2e smoke test documented in
@@ -42,7 +54,14 @@ file wins over anything written here.
   ladder → validate → transact update + snapshot; failures → status failed)
 - [x] `DELETE /recipes/{recipeId}` handler (soft delete, idempotent,
   attribute_exists condition maps to 403-safe 404)
-- [x] vitest suite green (`npx vitest run`, 73 tests in 9 files)
+- [x] vitest suite green (`npx vitest run`, 102+ tests in 12 files)
+- [x] vector search pipeline (step 1 of the chat plan): table stream →
+  `embed-recipe.ts` → `embedding*` fields on current items; `POST
+  /search/semantic`; the DynamoDB `recipeVectors` VectorIndex (512 dims,
+  COSINE, `vecOwner` HASH) is declared in `../infra/lib/stack.ts`. Scripts:
+  `scripts/backfill-embed.mjs` (embed existing recipes; idempotent) and
+  `scripts/vector-check.mjs` (deploy gate: index ACTIVE + real SearchVectors
+  + cross-owner leak check; run with `--wait` right after the deploy)
 
 ## Env vars the Lambda functions expect (infra must set them)
 
@@ -51,6 +70,8 @@ file wins over anything written here.
 | `TABLE_NAME` | all handlers + processor | single DynamoDB table |
 | `BUCKET_NAME` | image handlers + processor | private recipe image bucket |
 | `OCR_MODEL_ID` | processor | Bedrock model id (config-swappable) |
+| `EMBED_MODEL_ID` | embed-recipe + search-semantic (+ scripts) | Titan embedding model id (config-swappable, default `amazon.titan-embed-text-v2:0`) |
+| `VECTOR_INDEX_NAME` | search-semantic | DynamoDB vector index name (default `recipeVectors`) |
 | `MAX_DOC_BYTES` | processor / doc validation | doc size cap; default 100 KB |
 | `PROCESSOR_FUNCTION_NAME` | POST /recipes | name or ARN of the processor Lambda |
 

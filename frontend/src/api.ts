@@ -10,8 +10,13 @@ import {
   getAccessToken,
 } from './auth';
 import type {
+  ChatMessage,
+  ChatResponseBody,
   ManifestResponse,
   RecipeDetail,
+  RecipePatchOp,
+  RecipePatchResponse,
+  SemanticSearchResponse,
   UploadUrlRequest,
   UploadUrlResponse,
 } from './types';
@@ -206,4 +211,46 @@ export async function waitForRecipe(
     if (Date.now() + intervalMs > deadline) throw new RecipeTimeoutError(timeoutMs);
     await delay(intervalMs);
   }
+}
+// ---------------------------------------------------------------------------
+// Chat + search (contract: `POST /search/semantic`, `PUT /recipes/{id}`,
+// `POST /chat`)
+// ---------------------------------------------------------------------------
+
+/** POST /search/semantic — vector search over the caller's recipes. */
+export async function semanticSearchRecipes(
+  query: string,
+  limit = 10,
+): Promise<SemanticSearchResponse> {
+  return requestCall<SemanticSearchResponse>('POST', '/search/semantic', { query, limit });
+}
+
+/**
+ * PUT /recipes/{recipeId} — structured patch (phase 1: notes + annotations).
+ * `mutationId` makes retries idempotent; on a version conflict the error is
+ * an ApiError with status 409 — re-read the recipe, then retry with the
+ * fresh `expectedVersion`.
+ */
+export async function patchRecipe(input: {
+  recipeId: string;
+  expectedVersion: number;
+  mutationId: string;
+  ops: RecipePatchOp[];
+}): Promise<RecipePatchResponse> {
+  return requestCall<RecipePatchResponse>(
+    'PUT',
+    `/recipes/${encodeURIComponent(input.recipeId)}`,
+    { expectedVersion: input.expectedVersion, mutationId: input.mutationId, ops: input.ops },
+  );
+}
+
+/**
+ * POST /chat — one stateless chat turn; the caller owns the transcript and
+ * sends the full history every time. Bounded server-side (≤3 tool rounds),
+ * so a long conversation may take ~10-25 s; that is why this helper has the
+ * same timeout the rest of the API uses (no override needed).
+ */
+export async function sendChatTurn(messages: ChatMessage[], currentRecipeId?: string): Promise<ChatResponseBody> {
+  const body = { messages, ...(currentRecipeId !== undefined ? { currentRecipeId } : {}) };
+  return requestCall<ChatResponseBody>('POST', '/chat', body);
 }

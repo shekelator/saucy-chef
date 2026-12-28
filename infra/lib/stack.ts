@@ -20,12 +20,25 @@ import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpUserPoolAuthorizer } from "aws-cdk-lib/aws-apigatewayv2-authorizers";
 import { HttpMethod } from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
+import * as sqs from "aws-cdk-lib/aws-sqs";
+import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
+import { SqsDlq } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Construct } from "constructs";
 import * as path from "path";
 
 const BACKEND_DIR = path.join(__dirname, "..", "..", "backend");
 
 const DEFAULT_OCR_MODEL_ID = "qwen.qwen3-vl-235b-a22b"; // plain id, verified callable (the us.-prefixed profile form is NOT available in this account)
+// Titan v2 embedding model for the vector index (chat/search step 1). The
+// plain id form; verified callable like the OCR model (see vector-check.mjs).
+const DEFAULT_EMBED_MODEL_ID = "amazon.titan-embed-text-v2:0";
+// Chat model (config-swappable like ocrModelId/embedModelId). Nova 2 Lite:
+// Amazon Nova text models are callable in this account (Anthropic models are
+// NOT — profiles exist but invokes are denied), and Nova 2 Lite was verified
+// live via Converse end-to-end: plain reply, and toolUse emission with
+// toolConfig (2026-12-28). Deploy with `-c chatModelId=<id>` to try another
+// model, e.g. `us.anthropic.claude-sonnet-5-6` if account access ever opens.
+const DEFAULT_CHAT_MODEL_ID = "us.amazon.nova-2-lite-v1:0";
 const DEV_ORIGINS = ["http://localhost:5173", "https://localhost:5173"];
 
 export interface SaucyChefStackProps extends StackProps {
@@ -33,6 +46,10 @@ export interface SaucyChefStackProps extends StackProps {
   readonly webOrigin?: string;
   /** Override the OCR model id (`cdk deploy -c ocrModelId=<id>`). */
   readonly ocrModelId?: string;
+  /** Override the Titan embedding model id (`cdk deploy -c embedModelId=<id>`). */
+  readonly embedModelId?: string;
+  /** Override the chat text model id (`cdk deploy -c chatModelId=<id>`). */
+  readonly chatModelId?: string;
 }
 
 export class SaucyChefStack extends Stack {
@@ -51,6 +68,26 @@ export class SaucyChefStack extends Stack {
     const ocrModelId = props.ocrModelId ?? DEFAULT_OCR_MODEL_ID;
     const modelArn = `arn:${this.partition}:bedrock:${this.region}::foundation-model/${ocrModelId}`;
 
+    // --------------------------------------------------- embedding model
+    // Titan v2 for the recipe vector index (config-swappable like ocrModelId).
+    new CfnParameter(this, "embedModelId", {
+      type: "String",
+      default: props.embedModelId ?? DEFAULT_EMBED_MODEL_ID,
+      description: "Bedrock embedding model id (EMBED_MODEL_ID) for the recipeVectors index",
+    });
+    const embedModelId = props.embedModelId ?? DEFAULT_EMBED_MODEL_ID;
+    const embedModelArn = `arn:${this.partition}:bedrock:${this.region}::foundation-model/${embedModelId}`;
+    // --------------------------------------------------- chat model
+    new CfnParameter(this, "chatModelId", {
+      type: "String",
+      default: props.chatModelId ?? DEFAULT_CHAT_MODEL_ID,
+      description: "Bedrock text model id (CHAT_MODEL_ID) for the chat/voice assistant",
+    });
+    const chatModelId = props.chatModelId ?? DEFAULT_CHAT_MODEL_ID;
+    const chatModelArn = `arn:${this.partition}:bedrock:${this.region}::foundation-model/${chatModelId}`;
+    // Cross-region inference profiles are invoked through a second ARN.
+    const chatProfileArn = `arn:${this.partition}:bedrock:${this.region}:${this.account}:inference-profile/${chatModelId}`;
+
     // --------------------------------------------------------------- DynamoDB
     const table = new aws_dynamodb.TableV2(this, "Table", {
       partitionKey: { name: "PK", type: aws_dynamodb.AttributeType.STRING },
@@ -61,7 +98,34 @@ export class SaucyChefStack extends Stack {
       // needs no manual step. Turn it on before real data lands (PITR is on).
       deletionProtection: false,
       removalPolicy: RemovalPolicy.DESTROY,
+      // Stream feeds the embed-recipe Lambda (chat/search step 1). Enabling a
+      // stream on the live table is additive; PITR protects the data.
+      dynamoStream: aws_dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
     });
+
+    // Vector index `recipeVectors` (512 dims, COSINE). Declared on the L1
+    // resource: CDK 2.279 maps TableV2 onto AWS::DynamoDB::GlobalTable, whose
+    // L1 (typed CfnTable here) accepts VectorIndexes + extra
+    // AttributeDefinitions that the L2 props alone cannot express. `vecOwner`
+    // is the index's HASH search key — pinned by every search to the verified
+    // Cognito sub (it is NOT an IAM boundary: dynamodb:SearchVectors is not
+    // scoping by LeadingKeys, so only the search/embed Lambdas get that action).
+    const cfnTable = table.node.defaultChild as unknown as aws_dynamodb.CfnTable;
+    cfnTable.attributeDefinitions = [
+      { attributeName: "PK", attributeType: "S" },
+      { attributeName: "SK", attributeType: "S" },
+      { attributeName: "vecOwner", attributeType: "S" },
+    ];
+    cfnTable.vectorIndexes = [
+      {
+        indexName: "recipeVectors",
+        dimensions: 512,
+        distanceFunction: "COSINE",
+        vectorAttribute: { attributeName: "embedding" },
+        searchSchema: [{ attributeName: "vecOwner", searchSchemaElementType: "HASH" }],
+        projection: { projectionType: "KEYS_ONLY" },
+      },
+    ];
 
     // -------------------------------------------------------------------- S3
     // Shared CORS origins (S3 presigned POST/GET need bucket CORS too — the
@@ -166,7 +230,7 @@ export class SaucyChefStack extends Stack {
     const apiLog = weekLog("ApiLog");
 
     const processor = new aws_lambda_nodejs.NodejsFunction(this, "Processor", {
-      runtime: aws_lambda.Runtime.NODEJS_22_X,
+      runtime: aws_lambda.Runtime.NODEJS_26_X,
       entry: path.join(BACKEND_DIR, "src", "lambdas", "processor.ts"),
       handler: "handler",
       depsLockFilePath: path.join(BACKEND_DIR, "package-lock.json"),
@@ -203,7 +267,7 @@ export class SaucyChefStack extends Stack {
       extras: Omit<aws_lambda_nodejs.NodejsFunctionProps, "entry" | "handler" | "runtime" | "depsLockFilePath" | "bundling"> = {},
     ) =>
       new aws_lambda_nodejs.NodejsFunction(this, constructId, {
-        runtime: aws_lambda.Runtime.NODEJS_22_X,
+        runtime: aws_lambda.Runtime.NODEJS_26_X,
         entry: path.join(BACKEND_DIR, "src", "lambdas", `${file}.ts`),
         handler: "handler",
         depsLockFilePath: path.join(BACKEND_DIR, "package-lock.json"),
@@ -215,6 +279,88 @@ export class SaucyChefStack extends Stack {
         logGroup: apiLog,
         ...extras,
       });
+
+    // ----------------------------------------------- embedding pipeline
+    // Stream-fed embedder (chat/search step 1). ARM64 (no native deps);
+    // one bedrock call per record.
+    const VECTOR_INDEX_NAME = "recipeVectors";
+    const embedEnv = {
+      ...env,
+      EMBED_MODEL_ID: embedModelId,
+      VECTOR_INDEX_NAME,
+    };
+    const embedRecipe = new aws_lambda_nodejs.NodejsFunction(this, "EmbedRecipe", {
+      runtime: aws_lambda.Runtime.NODEJS_26_X,
+      entry: path.join(BACKEND_DIR, "src", "lambdas", "embed-recipe.ts"),
+      handler: "handler",
+      depsLockFilePath: path.join(BACKEND_DIR, "package-lock.json"),
+      architecture: aws_lambda.Architecture.ARM_64,
+      memorySize: 512,
+      timeout: Duration.seconds(120),
+      environment: embedEnv,
+      bundling: commonBundling,
+      logGroup: weekLog("EmbedRecipeLog"),
+    });
+    table.grantWriteData(embedRecipe);
+    table.grantStreamRead(embedRecipe);
+    embedRecipe.addToRolePolicy(
+      new aws_iam.PolicyStatement({
+        actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+        resources: [embedModelArn],
+      }),
+    );
+
+    // Persistence for embedding records that keep failing after bounded
+    // retries (scripts/backfill-embed.mjs re-embeds whatever lands here).
+    const embedDlq = new sqs.Queue(this, "EmbedDlq", {
+      retentionPeriod: Duration.days(14),
+    });
+    new aws_lambda.EventSourceMapping(this, "EmbedStreamMapping", {
+      target: embedRecipe,
+      eventSourceArn: table.tableStreamArn,
+      startingPosition: aws_lambda.StartingPosition.TRIM_HORIZON,
+      batchSize: 10,
+      retryAttempts: 2,
+      maxRecordAge: Duration.hours(2),
+      // NOTE: no maxConcurrency here — CDK translates it into ScalingConfig,
+      // which Lambda accepts only for SQS event sources (stream mappings
+      // reject it with "Unsupported ScalingConfig parameter"). DynamoDB
+      // stream concurrency is naturally bounded at one batch per shard.
+      reportBatchItemFailures: true,
+      onFailure: new SqsDlq(embedDlq),
+    });
+    // No SNS fanout yet: the alarm surfaces in CloudWatch for triage.
+    new cloudwatch.Alarm(this, "EmbedDlqAlarm", {
+      metric: embedDlq.metric("ApproximateNumberOfMessagesVisible"),
+      evaluationPeriods: 1,
+      threshold: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      alarmDescription: "Recipe embedding records keep failing — run scripts/backfill-embed.mjs",
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
+
+    // Semantic search endpoint (the vector index is queried with the verified
+    // sub as vecOwner; IAM LeadingKeys does not cover SearchVectors).
+    // SearchVectors must be granted on the INDEX ARN, not just the table ARN —
+    // the table-only scope produced AccessDeniedException on the first deploy.
+    const vectorIndexArn = `arn:${this.partition}:dynamodb:${this.region}:${this.account}:table/${table.tableName}/index/*`;
+    const searchSemantic = apiFn("SearchSemantic", "search-semantic", {
+      environment: embedEnv,
+      timeout: Duration.seconds(20),
+    });
+    table.grantReadData(searchSemantic);
+    searchSemantic.addToRolePolicy(
+      new aws_iam.PolicyStatement({
+        actions: ["dynamodb:SearchVectors"],
+        resources: [table.tableArn, vectorIndexArn],
+      }),
+    );
+    searchSemantic.addToRolePolicy(
+      new aws_iam.PolicyStatement({
+        actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+        resources: [embedModelArn],
+      }),
+    );
 
     const uploadUrl = apiFn("UploadUrl", "upload-url");
     const downloadUrls = apiFn("DownloadUrls", "download-urls");
@@ -229,8 +375,59 @@ export class SaucyChefStack extends Stack {
     const getRecipe = apiFn("GetRecipe", "get-recipe");
     const deleteRecipe = apiFn("DeleteRecipe", "delete-recipe");
     const madeRecipe = apiFn("MadeRecipe", "made-recipe");
+    const updateRecipe = apiFn("UpdateRecipe", "update-recipe");
 
-    for (const fn of [uploadUrl, downloadUrls, createRecipe, manifest, getRecipe, deleteRecipe, madeRecipe]) {
+    // Internal tool layer (chat steps 3-5): invoked by the chat Lambda and,
+    // later, the voice proxy — never routed on the public API. It is the
+    // ONLY data path a model session has; scoping lives in the handler.
+    const recipeTools = new aws_lambda_nodejs.NodejsFunction(this, "RecipeTools", {
+      runtime: aws_lambda.Runtime.NODEJS_26_X,
+      entry: path.join(BACKEND_DIR, "src", "lambdas", "recipe-tools.ts"),
+      handler: "handler",
+      depsLockFilePath: path.join(BACKEND_DIR, "package-lock.json"),
+      architecture: aws_lambda.Architecture.X86_64,
+      memorySize: 512,
+      timeout: Duration.seconds(15),
+      environment: { ...env, EMBED_MODEL_ID: embedModelId, VECTOR_INDEX_NAME: "recipeVectors" },
+      bundling: commonBundling,
+      logGroup: weekLog("RecipeToolsLog"),
+    });
+    table.grantReadWriteData(recipeTools);
+    recipeTools.addToRolePolicy(
+      new aws_iam.PolicyStatement({
+        actions: ["dynamodb:SearchVectors"],
+        resources: [table.tableArn, vectorIndexArn],
+      }),
+    );
+    recipeTools.addToRolePolicy(
+      new aws_iam.PolicyStatement({
+        actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+        resources: [embedModelArn],
+      }),
+    );
+
+    // Text chat (chat step 4): NO table/IAM data access at all — every data
+    // read/write goes through recipe-tools with the verified sub.
+    const envChat = { ...env, CHAT_MODEL_ID: chatModelId, TOOLS_FUNCTION_NAME: recipeTools.functionName };
+    const chat = apiFn("Chat", "chat", {
+      environment: envChat,
+      timeout: Duration.seconds(25), // HTTP API integration cap is 29 s
+      memorySize: 512,
+    });
+    chat.addToRolePolicy(
+      new aws_iam.PolicyStatement({
+        actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+        // Inference-profile calls route to the underlying regional
+        // foundation model, which IAM checks separately — a profile-only
+        // grant yields AccessDeniedException on the routed model id, and
+        // the us.* profile pool spans us-east-1/us-east-2/us-west-2, so the
+        // wildcard is on the region too (verified live: an us-east-2 denial).
+        resources: [chatModelArn, chatProfileArn, `arn:${this.partition}:bedrock:*::foundation-model/*`],
+      }),
+    );
+    recipeTools.grantInvoke(chat);
+
+    for (const fn of [uploadUrl, downloadUrls, createRecipe, manifest, getRecipe, deleteRecipe, madeRecipe, updateRecipe]) {
       table.grantReadWriteData(fn);
     }
     // Presigning is local, but S3 evaluates the signing credentials' IAM
@@ -252,7 +449,7 @@ export class SaucyChefStack extends Stack {
       }),
       corsPreflight: {
         allowOrigins: allowedOrigins,
-        allowMethods: [apigwv2.CorsHttpMethod.GET, apigwv2.CorsHttpMethod.POST, apigwv2.CorsHttpMethod.DELETE],
+        allowMethods: [apigwv2.CorsHttpMethod.GET, apigwv2.CorsHttpMethod.POST, apigwv2.CorsHttpMethod.PUT, apigwv2.CorsHttpMethod.DELETE],
         allowHeaders: ["Authorization", "Content-Type"],
         // A wildcard origin cannot be paired with allowCredentials.
         allowCredentials: !allowedOrigins.includes("*"),
@@ -274,6 +471,9 @@ export class SaucyChefStack extends Stack {
     addRoute("RouteGetRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}", HttpMethod.GET), getRecipe);
     addRoute("RouteDeleteRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}", HttpMethod.DELETE), deleteRecipe);
     addRoute("RouteMadeRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}/made", HttpMethod.POST), madeRecipe);
+    addRoute("RouteSearchSemantic", apigwv2.HttpRouteKey.with("/search/semantic", HttpMethod.POST), searchSemantic);
+    addRoute("RouteUpdateRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}", HttpMethod.PUT), updateRecipe);
+    addRoute("RouteChat", apigwv2.HttpRouteKey.with("/chat", HttpMethod.POST), chat);
 
     // --------------------------------------------------------------- outputs
     // CfnOutput ids match infra/outputs.json keys exactly (deploy uses
