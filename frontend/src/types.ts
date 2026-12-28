@@ -118,6 +118,12 @@ export interface ChatMessage {
 export interface ChatResponseBody {
   reply: string;
   stoppedEarly: boolean;
+  /**
+   * recipeId of the recipe the turn last acted on (absent when none was
+   * touched). Echo it back as `currentRecipeId` on the next send so the
+   * assistant can resolve "that recipe" without another lookup.
+   */
+  currentRecipeId?: string;
 }
 
 /** PUT /recipes/{recipeId} (notes + annotations patching, phase 1). */

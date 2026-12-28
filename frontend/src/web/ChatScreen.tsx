@@ -25,6 +25,10 @@ export default function ChatScreen() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [stoppedEarly, setStoppedEarly] = useState(false);
+  // Focused-recipe hand-off: /chat is stateless per turn (history is text-only),
+  // so the response echoes back which recipe the turn acted on and we send it
+  // again next time — the assistant resolves "that recipe" without a lookup.
+  const [focusedRecipeId, setFocusedRecipeId] = useState<string | undefined>(undefined);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -41,7 +45,8 @@ export default function ChatScreen() {
     setStoppedEarly(false);
     setPending(true);
     try {
-      const response = await sendChatTurn(sent.filter((_, i) => i > 0));
+      const response = await sendChatTurn(sent.filter((_, i) => i > 0), focusedRecipeId);
+      setFocusedRecipeId(response.currentRecipeId ?? focusedRecipeId);
       setHistory([
         ...sent,
         ...(response.reply === ''

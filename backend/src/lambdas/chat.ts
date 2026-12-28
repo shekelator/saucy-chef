@@ -19,6 +19,7 @@ import { requireEnv } from "../lib/env.js";
 
 const MAX_MESSAGES = 40;
 const MAX_CONTENT_CHARS = 4000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 interface HistoryMessage {
   role: "user" | "assistant";
@@ -31,9 +32,16 @@ export const handler = api(async (event: APIGatewayProxyEventV2) => {
   const body = parseBody(event) as Record<string, unknown>;
 
   const messages = parseHistory(body["messages"]);
+  // Echoed back from the previous turn's response (hint to the model only;
+  // recipe-tools re-derives ownership from the verified sub regardless).
+  const currentRecipeId = parseCurrentRecipeId(body["currentRecipeId"]);
 
   const started = Date.now();
-  const result = await runChatTurn({ messages }, sub, toolsLambdaName);
+  const result = await runChatTurn(
+    currentRecipeId === undefined ? { messages } : { messages, currentRecipeId },
+    sub,
+    toolsLambdaName,
+  );
   if (result.stoppedEarly && result.reply === "") {
     console.warn(JSON.stringify({ msg: "chat round budget exhausted", sub }));
   }
@@ -44,11 +52,27 @@ export const handler = api(async (event: APIGatewayProxyEventV2) => {
       rounds: result.rounds,
       tools: result.toolCalls.length,
       stoppedEarly: result.stoppedEarly,
+      focus: result.recipeId ?? "none",
       ms: Date.now() - started,
     }),
   );
-  return { status: 200, body: { reply: result.reply, stoppedEarly: result.stoppedEarly } };
+  return {
+    status: 200,
+    body: {
+      reply: result.reply,
+      stoppedEarly: result.stoppedEarly,
+      ...(result.recipeId !== undefined ? { currentRecipeId: result.recipeId } : {}),
+    },
+  };
 });
+
+function parseCurrentRecipeId(input: unknown): string | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (typeof input !== "string" || !UUID_RE.test(input)) {
+    throw new ApiError(400, "currentRecipeId must be a recipe id (uuid v4) if present");
+  }
+  return input;
+}
 
 function parseHistory(input: unknown): HistoryMessage[] {
   if (!Array.isArray(input) || input.length === 0) {

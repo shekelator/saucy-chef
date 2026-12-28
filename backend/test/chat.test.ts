@@ -64,4 +64,46 @@ describe("POST /chat", () => {
     expect(bodyOf(res)).toEqual({ reply: "Hello!", stoppedEarly: false });
     expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
   });
+
+  it("rejects a malformed currentRecipeId and forwards a valid one to the loop", async () => {
+    process.env["CHAT_MODEL_ID"] = "chat-model";
+    bedrockMock.on(ConverseCommand).resolves({
+      output: { message: { role: "assistant", content: [{ text: "ok" }] } },
+      stopReason: "end_turn",
+    });
+    const bad = await handler(
+      makeEvent({ body: { messages: [{ role: "user", content: "hi" }], currentRecipeId: "not-a-uuid" } }),
+    );
+    expect(bad.statusCode).toBe(400);
+
+    const recipeId = "aabbccdd-1234-4999-8abc-000000000001";
+    const res = await handler(
+      makeEvent({ body: { messages: [{ role: "user", content: "note to that" }], currentRecipeId: recipeId } }),
+    );
+    expect(res.statusCode).toBe(200);
+    // the loop is real here (chat-loop.ts), so the system prompt carries the hint
+    const system = bedrockMock.call(0).args[0].input.system?.[0]?.text as string;
+    expect(system).toContain(`recipeId <${recipeId}>`);
+    expect(bodyOf(res)).toEqual({ reply: "ok", stoppedEarly: false });
+  });
+
+  it("echoes the focused recipeId (currentRecipeId) back in the response", async () => {
+    process.env["CHAT_MODEL_ID"] = "chat-model";
+    bedrockMock
+      .on(ConverseCommand)
+      .resolvesOnce({ output: { message: { role: "assistant", content: [{ toolUse: { toolUseId: "t", name: "get_recipe", input: { recipeId: "aabbccdd-1234-4999-8abc-000000000001" } } }] } }, stopReason: "tool_use" })
+      .resolvesOnce({ output: { message: { role: "assistant", content: [{ text: "opened" }] } }, stopReason: "end_turn" });
+    lambdaMock.on(InvokeCommand).resolves({
+      Payload: Buffer.from(JSON.stringify({ ok: true, result: { recipeId: "aabbccdd-1234-4999-8abc-000000000001" } })),
+    });
+    const res = await handler(
+      makeEvent({ body: { messages: [{ role: "user", content: "open my recipe" }] } }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(bodyOf(res)).toEqual({
+      reply: "opened",
+      stoppedEarly: false,
+      currentRecipeId: "aabbccdd-1234-4999-8abc-000000000001",
+    });
+  });
 });

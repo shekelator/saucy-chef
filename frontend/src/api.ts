@@ -250,6 +250,7 @@ export async function patchRecipe(input: {
  * so a long conversation may take ~10-25 s; that is why this helper has the
  * same timeout the rest of the API uses (no override needed).
  */
-export async function sendChatTurn(messages: ChatMessage[]): Promise<ChatResponseBody> {
-  return requestCall<ChatResponseBody>('POST', '/chat', { messages });
+export async function sendChatTurn(messages: ChatMessage[], currentRecipeId?: string): Promise<ChatResponseBody> {
+  const body = { messages, ...(currentRecipeId !== undefined ? { currentRecipeId } : {}) };
+  return requestCall<ChatResponseBody>('POST', '/chat', body);
 }

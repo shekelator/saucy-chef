@@ -5,6 +5,9 @@ import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { runChatTurn, MAX_ROUNDS, MAX_TOOL_CALLS_PER_TURN, toolSpecs } from "../src/lib/chat-loop.js";
 import { TEST_SUB } from "./helpers.js";
 
+const RECIPE_ID = "aabbccdd-1234-4999-8abc-000000000001";
+const OTHER_RECIPE_ID = "aabbccdd-1234-4999-8abc-000000000002";
+
 const bedrockMock = mockClient(BedrockRuntimeClient);
 const lambdaMock = mockClient(LambdaClient);
 
@@ -194,5 +197,80 @@ describe("runChatTurn", () => {
       .toolResult.content[0]!.json;
     expect(toolResult.truncated).toBe(true);
     expect(String(toolResult.slice).length).toBeLessThan(7000);
+  });
+
+  it("returns the recipeId of the recipe the turn acted on (get_recipe via input)", async () => {
+    bedrockMock
+      .on(ConverseCommand)
+      .resolvesOnce(
+        convoRound(
+          [{ toolUse: { toolUseId: "t10", name: "get_recipe", input: { recipeId: RECIPE_ID } } as ToolUse }], "tool_use",
+        ),
+      )
+      .resolvesOnce(convoRound([{ text: "opened it" }], "end_turn"));
+    lambdaMock.on(InvokeCommand).resolves({
+      Payload: new TextEncoder().encode(
+        JSON.stringify({ ok: true, result: { recipeId: RECIPE_ID, name: "Soup", doc: { title: "Soup" } } }),
+      ),
+    });
+    const res = await runChatTurn({ messages: [{ role: "user", content: "open my soup" }] }, TEST_SUB, "tools-fn");
+    expect(res.recipeId).toBe(RECIPE_ID);
+  });
+
+  it("extracts the top search hit's recipeId even when the model sent no id", async () => {
+    bedrockMock
+      .on(ConverseCommand)
+      .resolvesOnce(
+        convoRound(
+          [{ toolUse: { toolUseId: "t11", name: "search_recipes", input: { query: "soup" } } as ToolUse }], "tool_use",
+        ),
+      )
+      .resolvesOnce(convoRound([{ text: "two matches" }], "end_turn"));
+    lambdaMock.on(InvokeCommand).resolves({
+      Payload: new TextEncoder().encode(
+        JSON.stringify({
+          ok: true,
+          result: {
+            mode: "semantic",
+            recipes: [
+              { recipeId: RECIPE_ID, score: 0.1, name: "Soup" },
+              { recipeId: OTHER_RECIPE_ID, score: 0.5, name: "Other Soup" },
+            ],
+          },
+        }),
+      ),
+    });
+    const res = await runChatTurn({ messages: [{ role: "user", content: "find soup" }] }, TEST_SUB, "tools-fn");
+    expect(res.recipeId).toBe(RECIPE_ID); // first (most relevant) hit, not the last
+  });
+
+  it("does not treat non-uuid strings in tool results as recipe ids", async () => {
+    bedrockMock
+      .on(ConverseCommand)
+      .resolvesOnce(convoRound([{ toolUse: { toolUseId: "t12", name: "get_recipe", input: {} } as ToolUse }], "tool_use"))
+      .resolvesOnce(convoRound([{ text: "nope" }], "end_turn"));
+    lambdaMock.on(InvokeCommand).resolves({
+      // tools Lambda errors (404) with an error-string payload, not a uuid
+      Payload: new TextEncoder().encode(JSON.stringify({ ok: false, code: "not_found", message: "recipe not found" })),
+    });
+    const res = await runChatTurn({ messages: [{ role: "user", content: "open x" }] }, TEST_SUB, "tools-fn");
+    expect(res.recipeId).toBeUndefined();
+  });
+
+  it("injects the echoed currentRecipeId into the system prompt", async () => {
+    bedrockMock.on(ConverseCommand).resolves(convoRound([{ text: "sure" }], "end_turn"));
+    const recipeId = RECIPE_ID;
+    await runChatTurn(
+      { messages: [{ role: "user", content: "add a note to that" }], currentRecipeId: recipeId },
+      TEST_SUB,
+      "tools-fn",
+    );
+    const system = bedrockMock.call(0).args[0].input.system?.[0]?.text as string;
+    expect(system).toContain(`recipeId <${recipeId}>`);
+    expect(system).toMatch(/cooking assistant/); // base prompt still intact
+    // and a turn without the hint keeps the plain prompt
+    await runChatTurn({ messages: [{ role: "user", content: "hi" }] }, TEST_SUB, "tools-fn");
+    const plain = bedrockMock.call(1).args[0].input.system?.[0]?.text as string;
+    expect(plain).not.toContain("recipeId <");
   });
 });
