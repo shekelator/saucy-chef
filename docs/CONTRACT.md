@@ -68,6 +68,23 @@ Flows:
 3. Home screen: list of recipes (manifest + names from doc.title, cached after first fetch of each).
 4. Detail screen: fetch recipe, render doc → markdown (`react-markdown` or `marked`) → display. JSON→markdown conversion happens in the frontend.
 
+## Voice (step 5)
+
+Two tracks, built in parallel on separate branches for a side-by-side decision:
+
+### Voice lite (SPA-only; branch `voice-probe`, PR #3) — shipped in the deployed SPA
+
+- `frontend/src/web/VoiceScreen.tsx` at route `/voice` (header link "Voice"). Uses the
+  **browser's** Speech Recognition (Safari 14.1+ / Chrome `webkitSpeechRecognition`,
+  16 kHz-ish stream handled by the platform) → each finalized utterance (sent after
+  ~1.1 s of quiet) goes to the **existing `POST /chat`** with the same `currentRecipeId`
+  hand-off as the chat screen; the reply is spoken via the browser SpeechSynthesis API.
+- The mic pauses while a reply plays (the browser would otherwise hear itself) and
+  resumes on `onend`; "read replies aloud" checkbox mutes TTS while keeping mic + text
+  flow. Tap **Done** to preempt (stops mic + speech).
+- **No backend changes at all** — deployment is a SPA-only event. Limits: no live
+  barge-in, one utterance per turn, browser-vendor ASR quality, network ASR dependency.
+
 ## Deployment
 
 - `infra/` deploys the AWS stack (CDK bootstrap + deploy approved; region us-east-1).
