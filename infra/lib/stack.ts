@@ -322,7 +322,10 @@ export class SaucyChefStack extends Stack {
       batchSize: 10,
       retryAttempts: 2,
       maxRecordAge: Duration.hours(2),
-      maxConcurrency: 3,
+      // NOTE: no maxConcurrency here — CDK translates it into ScalingConfig,
+      // which Lambda accepts only for SQS event sources (stream mappings
+      // reject it with "Unsupported ScalingConfig parameter"). DynamoDB
+      // stream concurrency is naturally bounded at one batch per shard.
       reportBatchItemFailures: true,
       onFailure: new SqsDlq(embedDlq),
     });
@@ -338,6 +341,9 @@ export class SaucyChefStack extends Stack {
 
     // Semantic search endpoint (the vector index is queried with the verified
     // sub as vecOwner; IAM LeadingKeys does not cover SearchVectors).
+    // SearchVectors must be granted on the INDEX ARN, not just the table ARN —
+    // the table-only scope produced AccessDeniedException on the first deploy.
+    const vectorIndexArn = `arn:${this.partition}:dynamodb:${this.region}:${this.account}:table/${table.tableName}/index/*`;
     const searchSemantic = apiFn("SearchSemantic", "search-semantic", {
       environment: embedEnv,
       timeout: Duration.seconds(20),
@@ -346,7 +352,7 @@ export class SaucyChefStack extends Stack {
     searchSemantic.addToRolePolicy(
       new aws_iam.PolicyStatement({
         actions: ["dynamodb:SearchVectors"],
-        resources: [table.tableArn],
+        resources: [table.tableArn, vectorIndexArn],
       }),
     );
     searchSemantic.addToRolePolicy(
@@ -390,7 +396,7 @@ export class SaucyChefStack extends Stack {
     recipeTools.addToRolePolicy(
       new aws_iam.PolicyStatement({
         actions: ["dynamodb:SearchVectors"],
-        resources: [table.tableArn],
+        resources: [table.tableArn, vectorIndexArn],
       }),
     );
     recipeTools.addToRolePolicy(
@@ -411,7 +417,12 @@ export class SaucyChefStack extends Stack {
     chat.addToRolePolicy(
       new aws_iam.PolicyStatement({
         actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
-        resources: [chatModelArn, chatProfileArn],
+        // Inference-profile calls route to the underlying regional
+        // foundation model, which IAM checks separately — a profile-only
+        // grant yields AccessDeniedException on the routed model id, and
+        // the us.* profile pool spans us-east-1/us-east-2/us-west-2, so the
+        // wildcard is on the region too (verified live: an us-east-2 denial).
+        resources: [chatModelArn, chatProfileArn, `arn:${this.partition}:bedrock:*::foundation-model/*`],
       }),
     );
     recipeTools.grantInvoke(chat);

@@ -78,6 +78,17 @@ describe("POST /search/semantic", () => {
     const search = rawMock.call(0).args[0].input;
     expect(search.IndexName).toBe("recipeVectors");
     expect(search.TopK).toBe(3);
+
+    // Regression guard (a live deploy caught this): the BatchGet projection
+    // touches `status`, a DynamoDB reserved keyword — it must be aliased via
+    // ExpressionAttributeNames or DynamoDB rejects the whole call with
+    // "Invalid ProjectionExpression: ... reserved keyword".
+    const bgCmd = ddbMock.commandCalls(BatchGetCommand)[0].args[0] as unknown as {
+      input: { RequestItems: Record<string, { ProjectionExpression?: string; ExpressionAttributeNames?: Record<string, string> }> };
+    };
+    const [bgRequest] = Object.values(bgCmd.input.RequestItems);
+    expect(bgRequest.ProjectionExpression).toContain("#st");
+    expect(bgRequest.ExpressionAttributeNames).toMatchObject({ "#st": "status" });
     expect(search.SearchConditionExpression).toBe("#o = :owner");
     expect(search.ExpressionAttributeValues?.[":owner"]).toEqual({ S: TEST_SUB });
     expect(search.SearchVector).toHaveLength(512);

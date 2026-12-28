@@ -95,7 +95,7 @@ export default function ChatScreen() {
           {pending && <div className="chat-bubble chat-assistant chat-typing">Working…</div>}
           <div ref={endRef} />
         </div>
-        {error && <ErrorNotice error={error} />}
+        {error ? <ErrorNotice error={error} /> : null}
         <form
           className="chat-input-row"
           onSubmit={(event) => {

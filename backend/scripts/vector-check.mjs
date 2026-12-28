@@ -15,8 +15,7 @@
  *
  *   TABLE_NAME=<name> node scripts/vector-check.mjs [--wait]
  */
-import { execSync } from "node:child_process";
-import { SearchVectorsCommand } from "@aws-sdk/client-dynamodb";
+import { SearchVectorsCommand, DescribeTableCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { randomUUID } from "node:crypto";
 import { embedText } from "../dist/lib/embed.js";
 import { tableName } from "../dist/lib/table.js";
@@ -26,16 +25,17 @@ const wait = process.argv.includes("--wait");
 const probeUser = process.env.PROBE_USER;
 
 const region = process.env.AWS_REGION || "us-east-1";
-const describe = () => {
-  const raw = execSync(
-    `aws dynamodb describe-table --table-name ${table} --region ${region} --output json`,
-    { encoding: "utf8" },
-  );
-  return JSON.parse(raw).Table;
+// NOTE: describe via the SDK, not the AWS CLI — the pinned local CLI model
+// omits VectorIndexes from DescribeTable responses (it predates the field),
+// which makes an ACTIVE index look absent and stalls the gate.
+const ddb = new DynamoDBClient({});
+const describe = async () => {
+  const res = await ddb.send(new DescribeTableCommand({ TableName: table }));
+  return res.Table;
 };
 
 // 1. table-level ACTIVE status, with polling (`--wait`) for a fresh deploy.
-let description = describe();
+let description = await describe();
 console.log(`table ${table}: status=${description.TableStatus ?? description.Table?.TableStatus ?? "n/a"}`);
 const vecIndex = () => description.VectorIndexes ?? description.GlobalTableVectorIndexes ?? [];
 const deadline = Date.now() + 10 * 60 * 1000;
@@ -46,7 +46,7 @@ while (vecIndex().length === 0 || (vecIndex()[0]?.Status ?? "ACTIVE") !== "ACTIV
   }
   console.log("waiting for vector index ACTIVE …");
   await sleep(15_000);
-  description = describe();
+  description = await describe();
 }
 console.log(`vector index ${vecIndex()[0].IndexName}: ACTIVE`);
 

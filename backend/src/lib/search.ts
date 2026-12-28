@@ -67,8 +67,10 @@ export async function semanticSearch(sub: string, query: string, limit: number):
             PK: (r.Item as { PK: { S: string } }).PK.S,
             SK: (r.Item as { SK: { S: string } }).SK.S,
           })),
-          ProjectionExpression: "PK, SK, displayName, status, #del",
-          ExpressionAttributeNames: { "#del": "deleted" },
+          ProjectionExpression: "PK, SK, displayName, #st, #del",
+          // `status` is a DynamoDB reserved keyword — must be aliased or the
+          // BatchGet fails with ValidationException (caught live on deploy).
+          ExpressionAttributeNames: { "#del": "deleted", "#st": "status" },
         },
       },
     }),

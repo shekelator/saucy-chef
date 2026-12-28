@@ -13,3 +13,4 @@ infra/bin/*.js
 infra/lib/*.js
 .DS_Store
 *.log
+infra/injection-check-*.json
