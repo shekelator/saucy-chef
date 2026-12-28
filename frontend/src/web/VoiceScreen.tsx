@@ -1,278 +1,281 @@
 /**
- * Voice lite screen (voice step 5, "lite" track): push-to-talk voice over the
- * EXISTING text-chat backend. Browser Speech Recognition (Safari 14.1+/Chrome
- * webkitSpeechRecognition) transcribes to text, each finalized utterance is
- * sent to POST /chat (same stateless turn contract + currentRecipeId
- * hand-off as the chat screen), and the assistant reply is spoken via the
- * browser SpeechSynthesis API. No new backend, no streaming infra.
+ * Voice screen (voice step 5, FULL track): live duplex session through the
+ * voice-proxy (voice-proxy/, WSS → ALB → ECS Fargate) to Bedrock Nova 2
+ * Sonic. Mic capture is 16 kHz mono PCM16 (getUserMedia + echoCancellation,
+ * resampled by a 16 kHz AudioContext), the assistant's 24 kHz PCM reply
+ * plays through a scheduled queue (realistic inter-chunk continuity), and
+ * barge-in works: when Nova reports the user interrupted, pending playback
+ * is dropped immediately.
  *
- * Deliberate limits of the lite track (the full-voice track addresses these):
- * no live barge-in (the mic pauses while the reply plays to avoid feedback,
- * and tap Done to preempt), one utterance per turn, browser-side ASR quality.
+ * Session protocol (see ../docs/CONTRACT.md § Voice and voice-proxy/src/server.ts):
+ * {type:'auth', token} → {type:'ready'} → {type:'start', focusedRecipeId?} →
+ * {type:'speech', audio}… → proxy pushes {transcript}, {reply, audio},
+ * {tool}, {state}, {notice}. One utterance-per-client-frame JSON envelope;
+ * audio frames are base64 PCM.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, sendChatTurn } from '../api';
+import { config } from '../config';
+import { getAccessToken } from '../auth';
 import type { ChatMessage } from '../types';
-
-// webkitSpeechRecognition is DOM-exposed but not in TS's lib.dom.
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  start(): void;
-  stop(): void;
-  abort(): void;
-  onresult: ((event: SpeechRecognitionResultEventLike) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-}
-interface SpeechRecognitionResultLike {
-  readonly length: number;
-  isFinal: boolean;
-  [index: number]: { transcript: string };
-}
-interface SpeechRecognitionResultEventLike {
-  resultIndex: number;
-  results: { readonly length: number; [index: number]: SpeechRecognitionResultLike };
-}
-type RecognitionCtor = new () => SpeechRecognitionLike;
 
 const OPENER: ChatMessage = {
   role: 'assistant',
   content:
-    'Voice mode: tap Talk and just speak. I answer out loud and keep listening. Tap Done to stop.',
+    'Live voice: tap Talk and just speak — the assistant answers in its own voice, listens in real time, and can be interrupted mid-reply. Tap Done to hang up.',
 };
 
-const SEND_AFTER_QUIET_MS = 1100;
+const FRAME_MS = 100; // audio frame length
+
+type ConnState = 'closed' | 'connecting' | 'ready';
 
 export default function VoiceScreen() {
   const [history, setHistory] = useState<ChatMessage[]>([OPENER]);
-  const [focusedRecipeId, setFocusedRecipeId] = useState<string | undefined>(undefined);
-  const [listening, setListening] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [readAloud, setReadAloud] = useState(true);
+  const [conn, setConn] = useState<ConnState>('closed');
   const [notice, setNotice] = useState<string | null>(null);
-  const [pendingUtterance, setPendingUtterance] = useState('');
-
-  // ---- refs mirror the reactive state for recognition callbacks ----------
-  const historyRef = useRef<ChatMessage[]>(history);
-  const focusedRef = useRef<string | undefined>(focusedRecipeId);
-  const readAloudRef = useRef(readAloud);
-  const listeningRef = useRef(false);
-  const busyRef = useRef(false);
-
-  useEffect(() => { historyRef.current = history; }, [history]);
-  useEffect(() => { focusedRef.current = focusedRecipeId; }, [focusedRecipeId]);
-  useEffect(() => { readAloudRef.current = readAloud; }, [readAloud]);
-
-  // recognition + debounce machinery (cycling too fast for state)
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const finalTextRef = useRef('');
-  const sendTimerRef = useRef<number | null>(null);
+  const [toolNote, setToolNote] = useState<string | null>(null);
+  const [interim, setInterim] = useState('');
+  const wsRef = useRef<WebSocket | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const sendCtxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const playCtxRef = useRef<AudioContext | null>(null);
+  const playQueueRef = useRef<AudioBufferSourceNode[]>([]);
+  const nextPlayAtRef = useRef(0);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [history, pendingUtterance, busy, listening]);
+  }, [history, interim]);
 
-  /** Restart recognition if the voice loop is alive and we are not busy. */
-  const maybeListenRef = useRef<() => void>(() => { /* replaced below */ });
-
-  const speak = useCallback((text: string) => {
-    if (!readAloudRef.current || text === '') {
-      // Reading replies is off (or empty): resume listening right away.
-      maybeListenRef.current();
-      return;
+  const stopPlayback = useCallback(() => {
+    for (const source of playQueueRef.current) {
+      try {
+        source.stop();
+      } catch {
+        /* already finished */
+      }
     }
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = 'en-US';
-    utter.rate = 1.0;
-    utter.onstart = () => setSpeaking(true);
-    utter.onend = () => {
-      setSpeaking(false);
-      maybeListenRef.current(); // mic was paused while speaking
-    };
-    utter.onerror = () => {
-      setSpeaking(false);
-      maybeListenRef.current();
-    };
-    window.speechSynthesis.speak(utter);
+    playQueueRef.current = [];
+    nextPlayAtRef.current = 0;
   }, []);
 
-  const sendUtterance = useCallback(async (text: string) => {
-    const trimmed = text.trim();
-    if (trimmed === '' || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setNotice(null);
-    setPendingUtterance('');
-    recognitionRef.current?.stop(); // pause the mic while we answer
-    try {
-      setHistory((h) => [...h, { role: 'user' as const, content: trimmed }]);
-      const response = await sendChatTurn(
-        historyRef.current.slice(1).concat({ role: 'user', content: trimmed }),
-        focusedRef.current,
-      );
-      const reply = response.reply === ''
-        ? 'I could not finish that in one turn — try again more specifically.'
-        : response.reply;
-      if (response.currentRecipeId !== undefined) {
-        setFocusedRecipeId(response.currentRecipeId);
+  const pushMessage = useCallback((message: ChatMessage) => {
+    setHistory((h) => [...h, message]);
+  }, []);
+
+  /** Queue one base64 24 kHz PCM16 chunk for gapless-ish playback. */
+  const queueAudio = useCallback(
+    (base64Pcm: string) => {
+      let ctx = playCtxRef.current;
+      if (ctx === null) {
+        ctx = new AudioContext({ sampleRate: 24000 });
+        playCtxRef.current = ctx;
       }
-      setHistory((h) => [...h, { role: 'assistant' as const, content: reply }]);
-      speak(reply);
-    } catch (err) {
-      busyRef.current = false;
-      setBusy(false);
-      setNotice(
-        err instanceof ApiError && err.status === 429
-          ? 'Give me a couple of seconds, then talk again.'
-          : 'That turn failed — check the notice, then talk again.',
-      );
-      maybeListenRef.current();
+      void ctx.resume();
+      const bin = atob(base64Pcm);
+      const samples = new Int16Array(bin.length / 2);
+      for (let i = 0; i < samples.length; i++) {
+        samples[i] = (bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8)) as number;
+      }
+      const buf = ctx.createBuffer(1, samples.length, 24000);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) {
+        data[i] = samples[i] / 32768;
+      }
+      const source = ctx.createBufferSource();
+      source.buffer = buf;
+      source.connect(ctx.destination);
+      const startAt = Math.max(ctx.currentTime + 0.02, nextPlayAtRef.current);
+      source.start(startAt);
+      nextPlayAtRef.current = startAt + samples.length / 24000;
+      playQueueRef.current.push(source);
+      source.onended = () => {
+        playQueueRef.current = playQueueRef.current.filter((s) => s !== source);
+      };
+    },
+    [],
+  );
+
+  function connect() {
+    if (!config.voiceWsUrl) {
+      setNotice('Voice is not enabled on this deployment yet.');
       return;
     }
-    busyRef.current = false;
-    setBusy(false);
-  }, [speak]);
-
-  const startRecognition = useCallback(() => {
-    const Ctor = (window as unknown as { webkitSpeechRecognition?: RecognitionCtor }).webkitSpeechRecognition;
-    if (!Ctor) throw new Error('unsupported');
-    const rec = new Ctor();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = 'en-US';
-    rec.onresult = (event) => {
-      let chunk = '';
-      let sawFinal = false;
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i];
-        if (!result) continue;
-        for (let j = 0; j < result.length; j++) {
-          const part = result[j];
-          if (part) chunk += part.transcript;
-        }
-        if (result.isFinal) sawFinal = true;
-      }
-      if (chunk === '') return;
-      if (sawFinal) {
-        finalTextRef.current += (finalTextRef.current === '' ? '' : ' ') + chunk;
-      }
-      const shown = (sawFinal ? finalTextRef.current : finalTextRef.current === '' ? chunk : `${finalTextRef.current} ${chunk}`);
-      setPendingUtterance(shown);
-      // The quiet timer is the sentence boundary: send after no new words.
-      if (sendTimerRef.current !== null) window.clearTimeout(sendTimerRef.current);
-      sendTimerRef.current = window.setTimeout(() => {
-        sendTimerRef.current = null;
-        const text = finalTextRef.current;
-        finalTextRef.current = '';
-        void sendUtterance(text);
-      }, SEND_AFTER_QUIET_MS);
-    };
-    rec.onerror = (event) => {
-      if (event.error === 'no-speech' || event.error === 'aborted') return;
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        setNotice('Microphone access was refused — allow the mic and tap Talk again.');
-        listeningRef.current = false;
-        setListening(false);
-      }
-    };
-    rec.onend = () => {
-      // Safari/Chrome end recognition sessions periodically; the loop is
-      // expected to keep running until the user taps Done.
-      recognitionRef.current = null;
-      if (listeningRef.current) {
-        window.setTimeout(() => maybeListenRef.current(), 900);
-      }
-    };
-    recognitionRef.current = rec;
-    rec.start();
-    setListening(true);
-    listeningRef.current = true;
-  }, [sendUtterance]);
-
-  // Keep the ref the callbacks consult pointing at the latest closures.
-  useEffect(() => {
-    maybeListenRef.current = () => {
-      if (listeningRef.current && !busyRef.current && !window.speechSynthesis.speaking) {
-        try {
-          if (recognitionRef.current === null) startRecognition();
-        } catch {
-          /* failed to restart this round; onend will retry */
-        }
-      }
-    };
-  }, [startRecognition]);
-
-  function startVoiceLoop() {
     setNotice(null);
-    finalTextRef.current = '';
-    setPendingUtterance('');
-    listeningRef.current = true;
-    // Unlock speech synthesis inside the direct user gesture (iOS needs it).
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.resume();
-    try {
-      startRecognition();
-    } catch {
-      listeningRef.current = false;
-      setListening(false);
-      setNotice('Voice input is not available in this browser. Voice mode needs Safari 14.1+ or Chrome.');
+    setToolNote(null);
+    setConn('connecting');
+    void (async () => {
+      let token: string;
+      try {
+        token = await getAccessToken();
+      } catch {
+        setNotice('Sign in again to use voice.');
+        setConn('closed');
+        return;
+      }
+      const ws = new WebSocket(config.voiceWsUrl as string);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'auth', token }));
+      };
+      ws.onmessage = (event) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        switch (msg['type']) {
+          case 'ready':
+            setConn('ready');
+            setHistory([OPENER]);
+            setNotice(null);
+            ws.send(JSON.stringify({ type: 'start' }));
+            void startMic(ws);
+            break;
+          case 'transcript':
+            setInterim(String(msg['text'] ?? ''));
+            break;
+          case 'reply': {
+            if (typeof msg['audio'] === 'string') {
+              queueAudio(msg['audio']);
+              setInterim('');
+            }
+            break;
+          }
+          case 'tool':
+            setToolNote(
+              msg['ok'] === true ? `saved (${String(msg['tool'])})` : null,
+            );
+            break;
+          case 'state': {
+            const focus = msg['focusedRecipeId'];
+            if (typeof focus === 'string' && focus !== '') {
+              pushMessage({ role: 'assistant', content: `(current recipe: ${focus.slice(0, 8)}…)` });
+            }
+            break;
+          }
+          case 'notice':
+            if (msg['message'] === 'interrupted') {
+              stopPlayback(); // barge-in: the user spoke over the reply
+            } else {
+              setNotice(String(msg['message'] ?? ''));
+            }
+            break;
+          case 'end':
+            break;
+          default:
+            break;
+        }
+      };
+      ws.onerror = () => setNotice('Voice connection problem.');
+      ws.onclose = () => {
+        setConn('closed');
+        stopVoice(true);
+      };
+      return;
+    })();
+  }
+
+  /** getUserMedia + 16 kHz capture → proxy speech frames. */
+  async function startMic(ws: WebSocket) {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+    });
+    micStreamRef.current = stream;
+    const ctx = new AudioContext({ sampleRate: 16000 });
+    sendCtxRef.current = ctx;
+    void ctx.resume();
+    const source = ctx.createMediaStreamSource(stream);
+    const processor = ctx.createScriptProcessor(1600, 1, 1); // 100 ms at 16 kHz
+    // Note: ScriptProcessorNode is deprecated but the cross-browser choice
+    // (Safari has no AudioWorklet-free path with sampleRate context tweaks).
+    let floatBuf = new Float32Array(0);
+    processor.onaudioprocess = (event) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const input = event.inputBuffer.getChannelData(0);
+      const combined = new Float32Array(floatBuf.length + input.length);
+      combined.set(floatBuf);
+      combined.set(input, floatBuf.length);
+      const frameLen = (16000 * FRAME_MS) / 1000;
+      while (combined.length >= frameLen) {
+        const frame = combined.subarray(0, frameLen);
+        const pcm = new Int16Array(frame.length);
+        for (let i = 0; i < frame.length; i++) {
+          const s = Math.max(-1, Math.min(1, frame[i]));
+          pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        const bytes = new Uint8Array(pcm.buffer);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+        ws.send(JSON.stringify({ type: 'speech', audio: btoa(bin) }));
+        combined.set(combined.subarray(frameLen));
+        floatBuf = combined.subarray(0, combined.length - frameLen);
+      }
+    };
+    source.connect(processor);
+    processor.connect(ctx.destination); // needed for Safari to actually fire
+    processorRef.current = processor;
+  }
+
+  function stopVoice(quiet: boolean) {
+    if (!quiet) {
+      wsRef.current?.close(1000, 'bye');
+    }
+    wsRef.current = null;
+    if (processorRef.current) {
+      processorRef.current.disconnect();
+      processorRef.current = null;
+    }
+    micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    micStreamRef.current = null;
+    void sendCtxRef.current?.close();
+    sendCtxRef.current = null;
+    stopPlayback();
+    void playCtxRef.current?.close();
+    playCtxRef.current = null;
+    setInterim('');
+  }
+
+  function toggleVoice() {
+    if (conn === 'closed') connect();
+    else {
+      stopVoice(false);
+      setConn('closed');
     }
   }
 
-  function stopVoiceLoop() {
-    listeningRef.current = false;
-    setListening(false);
-    recognitionRef.current?.abort();
-    recognitionRef.current = null;
-    window.speechSynthesis.cancel();
-    setSpeaking(false);
-    if (sendTimerRef.current !== null) {
-      window.clearTimeout(sendTimerRef.current);
-      sendTimerRef.current = null;
-    }
-    finalTextRef.current = '';
-    setPendingUtterance('');
-  }
+  useEffect(
+    () => () => {
+      // unmount cleanup
+      stopVoice(true);
+    },
+    [],
+  );
 
-  useEffect(() => () => window.speechSynthesis.cancel(), []);
+  const proxyUrlKnown = Boolean(config.voiceWsUrl);
 
   return (
     <div className="voice-screen">
       <div className="voice-head">
-        <h2>Voice</h2>
-        <label className="voice-mute">
-          <input
-            type="checkbox"
-            checked={readAloud}
-            onChange={(event) => setReadAloud(event.target.checked)}
-          />
-          read replies aloud
-        </label>
-        {listening ? (
-          <button type="button" className="button" onClick={stopVoiceLoop}>
-            Done (stop mic)
-          </button>
-        ) : (
-          <button type="button" className="button primary" onClick={startVoiceLoop}>
-            {busy ? 'Answering…' : speaking ? 'Speaking…' : 'Talk'}
-          </button>
+        <h2>Voice (live)</h2>
+        {!proxyUrlKnown && (
+          <span className="voice-mute">not enabled on this deployment</span>
         )}
+        <button type="button" className={`button ${conn === 'ready' ? '' : 'primary'}`} onClick={toggleVoice} disabled={!proxyUrlKnown}>
+          {conn === 'ready' ? 'Done (hang up)' : conn === 'connecting' ? 'Connecting…' : 'Talk'}
+        </button>
       </div>
       {notice && (
         <div className="banner banner-error" role="alert">
           {notice}
         </div>
       )}
-      {busy && <div className="banner" role="status">Thinking…</div>}
-      {speaking && <div className="banner" role="status">Replaying… (tap Done to cut it off)</div>}
-      {listening && !busy && !speaking && <div className="banner banner-ok" role="status">Listening — speak any time.</div>}
-      {pendingUtterance !== '' && <div className="banner" role="status">…{pendingUtterance}</div>}
+      {toolNote && <div className="banner" role="status">{toolNote}</div>}
+      {conn === 'ready' && <div className="banner banner-ok" role="status">Live — speak any time; interrupt the assistant by just talking.</div>}
+      {interim !== '' && <div className="banner" role="status">…{interim}</div>}
       <div className="voice-log" aria-live="polite">
         {history.map((message, index) => (
           <div

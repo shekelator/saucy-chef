@@ -1,0 +1,22 @@
+{
+  "name": "saucy-chef-voice-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Voice step 5 (full track): WS <-> Nova 2 Sonic bidirectional proxy. Verifies the Cognito JWT, relays PCM audio, executes recipe tools with the verified sub.",
+  "scripts": {
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1197.0",
+    "@aws-sdk/client-lambda": "^3.1197.0",
+    "@smithy/node-http-handler": "^4.14.2",
+    "jose": "^5.9.6",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.2"
+  }
+}

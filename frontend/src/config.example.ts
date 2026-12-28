@@ -18,6 +18,8 @@ export interface AppConfig {
   userPoolWebClientId: string;
   /** The web origin Amplify Hosting serves the SPA from (for future hosted-UI/OAuth use; unused by this MVP) */
   webOrigin: string;
+  /** Full-voice track (step 5): wss:// endpoint of the Nova 2 Sonic proxy. Absent until that stack piece is deployed. */
+  voiceWsUrl?: string | undefined;
 }
 
 /** A config value that was never filled in. */

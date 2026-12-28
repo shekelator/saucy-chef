@@ -17,6 +17,7 @@ const flat = {
   webOrigin: outputs.webOrigin,
   bucket: outputs.bucket,
   tableName: outputs.tableName,
+  voiceWsUrl: outputs.voiceWsUrl,
 };
 writeFileSync(join(infraDir, "outputs.json"), JSON.stringify(flat, null, 2) + "\n");
 

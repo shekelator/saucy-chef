@@ -43,6 +43,7 @@ const values = {
   userPoolWebClientId:
     env('VITE_USER_POOL_WEB_CLIENT_ID', 'USER_POOL_WEB_CLIENT_ID') ?? outputs.userPoolWebClientId,
   webOrigin: env('VITE_WEB_ORIGIN', 'WEB_ORIGIN') ?? outputs.webOrigin ?? 'https://localhost:5173',
+  voiceWsUrl: env('VITE_VOICE_WS_URL', 'VOICE_WS_URL') ?? outputs.voiceWsUrl ?? undefined,
 };
 
 const missing = Object.entries(values)
