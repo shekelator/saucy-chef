@@ -5,6 +5,7 @@ import { Routes, Route, Link } from 'react-router-dom';
 import HomeScreen from './HomeScreen';
 import RecipeDetailScreen from './RecipeDetailScreen';
 import ChatScreen from './ChatScreen';
+import VoiceScreen from './VoiceScreen';
 import { isConfigured } from '../config';
 
 function Header() {
@@ -19,6 +20,9 @@ function Header() {
         {email && <span className="app-user">{email}</span>}
         <Link to="/chat" className="button subtle">
           Chat
+        </Link>
+        <Link to="/voice" className="button subtle">
+          Voice
         </Link>
         {signOut && (
           <button type="button" className="button subtle" onClick={() => void signOut()}>
@@ -47,6 +51,7 @@ export default function App() {
           <Route path="/" element={<HomeScreen />} />
           <Route path="/recipes/:recipeId" element={<RecipeDetailScreen />} />
           <Route path="/chat" element={<ChatScreen />} />
+          <Route path="/voice" element={<VoiceScreen />} />
           <Route path="*" element={<p>Page not found.</p>} />
         </Routes>
       </main>

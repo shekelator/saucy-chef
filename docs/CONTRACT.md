@@ -68,6 +68,49 @@ Flows:
 3. Home screen: list of recipes (manifest + names from doc.title, cached after first fetch of each).
 4. Detail screen: fetch recipe, render doc → markdown (`react-markdown` or `marked`) → display. JSON→markdown conversion happens in the frontend.
 
+## Voice (step 5)
+
+Two tracks, built in parallel on separate branches for a side-by-side decision:
+
+### Voice lite (SPA-only; branch `voice-probe`, PR #3) — shipped in the deployed SPA
+
+- `frontend/src/web/VoiceScreen.tsx` at route `/voice` (header link "Voice"). Uses the
+  **browser's** Speech Recognition (Safari 14.1+ / Chrome `webkitSpeechRecognition`,
+  16 kHz-ish stream handled by the platform) → each finalized utterance (sent after
+  ~1.1 s of quiet) goes to the **existing `POST /chat`** with the same `currentRecipeId`
+  hand-off as the chat screen; the reply is spoken via the browser SpeechSynthesis API.
+- The mic pauses while a reply plays (the browser would otherwise hear itself) and
+  resumes on `onend`; "read replies aloud" checkbox mutes TTS while keeping mic + text
+  flow. Tap **Done** to preempt (stops mic + speech).
+- **No backend changes at all** — deployment is a SPA-only event. Limits: no live
+  barge-in, one utterance per turn, browser-vendor ASR quality, network ASR dependency.
+
+### Voice full (branch `voice-full`; builds on the lite PR after it merges)
+
+- New always-on service `voice-proxy/` (TypeScript; WS server → Bedrock Nova 2 Sonic
+  `InvokeModelWithBidirectionalStream`, HTTP/2 SigV4 client-side; deployed via ECR asset +
+  ECS Fargate task (0.25 vCPU/512 MB, 1 task) behind an internet-facing ALB at
+  `wss://voice.saucy-chef.dnix.us` (ACM DNS-validated on the Route53 `dnix.us` zone).
+  ≈ $25–30/mo always-on + Bedrock usage. **Deploy is a separate, explicit step.**
+- Session protocol (JSON text frames): `→ {type:'auth', token}` (Cognito id or access
+  JWT, verified server-side against JWKS; the token is never logged) → `← {type:'ready'}` →
+  `→ {type:'start', focusedRecipeId?}` → repeated `→ {type:'speech', audio (b64 PCM 16 kHz
+  mono 16-bit, ~100 ms)}`; proxy pushes `{type:'transcript', text}`, `{type:'reply',
+  audio (b64 PCM 24 kHz)}`, `{type:'tool', tool, ok}`, `{type:'state', focusedRecipeId}`,
+  `{type:'notice', message}` (`notice:'interrupted'` = barge-in; clients must drop pending
+  playback). `→ {type:'end'}` closes.
+- Tool calls are Nova `toolUse` events executed through the internal `recipe-tools`
+  Lambda with the **verified sub** — identical ownership model to text chat; the model
+  has no data path besides tools; `recipeIdFromToolResult` feeds the per-connection
+  focus state (the voice-side analog of the text-chat `currentRecipeId` hand-off).
+- Guards: ≤20 min voice session (hard close), 1 active session per sub (new connect
+  replaces the old), Nova connections ≤7 min with renewal during user silence + short
+  transcript replay (AWS cap is 8 min/connection, 20 concurrent sessions/account).
+- Gate: `voice-proxy/scripts/voice-smoke.mjs` (bad-token 1008 check; auth + ready; with
+  `--wav` also a full speech round trip).
+- System prompt: same rules as the text-chat loop (spoken style), incl. the recipe-id
+  rule (ids never spoken) and confirm-before-write with read-back.
+
 ## Deployment
 
 - `infra/` deploys the AWS stack (CDK bootstrap + deploy approved; region us-east-1).

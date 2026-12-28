@@ -7,12 +7,18 @@ import {
   StackProps,
   aws_cognito,
   aws_dynamodb,
+  aws_ec2,
+  aws_ecs,
   aws_iam,
   aws_lambda,
   aws_lambda_nodejs,
   aws_logs,
   aws_s3,
 } from "aws-cdk-lib";
+import * as aws_acm from "aws-cdk-lib/aws-certificatemanager";
+import * as aws_elasticloadbalancingv2 from "aws-cdk-lib/aws-elasticloadbalancingv2";
+import * as aws_route53 from "aws-cdk-lib/aws-route53";
+import * as aws_route53_targets from "aws-cdk-lib/aws-route53-targets";
 import * as cdk from "aws-cdk-lib";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as amplify from "aws-cdk-lib/aws-amplify";
@@ -475,6 +481,98 @@ export class SaucyChefStack extends Stack {
     addRoute("RouteUpdateRecipe", apigwv2.HttpRouteKey.with("/recipes/{recipeId}", HttpMethod.PUT), updateRecipe);
     addRoute("RouteChat", apigwv2.HttpRouteKey.with("/chat", HttpMethod.POST), chat);
 
+    // ------------------------------------------- voice step 5 (full track)
+    // WSS → ALB → ECS Fargate proxy (voice-proxy/): Lambda cannot hold a
+    // duplex audio stream; API Gateway WebSockets cannot pass raw frames
+    // both directions. The proxy verifies the Cognito JWT itself (JWKS) and
+    // holds the Nova 2 Sonic bidirectional stream; every tool call still
+    // goes through recipe-tools with the verified sub.
+    // COST: always-on ~1 task (0.25 vCPU) + internet-facing ALB ≈ $25-30/mo.
+    const voiceDomain = "voice.saucy-chef.dnix.us";
+    const zone = aws_route53.HostedZone.fromLookup(this, "DnixZone", { domainName: "dnix.us" });
+    // DnsValidatedCertificate is deprecated in favor of Certificate, but the
+    // L2 Certificate in this CDK version exposes no public validationRecords
+    // to wire into Route53 — this class creates + validates the DNS records
+    // itself, which is what we need for an ALB-backed WSS listener.
+    const voiceCert = new aws_acm.DnsValidatedCertificate(this, "VoiceCert", {
+      domainName: voiceDomain,
+      hostedZone: zone,
+      region: this.region,
+    });
+
+    const voiceVpc = new aws_ec2.Vpc(this, "VoiceVpc", { maxAzs: 2, natGateways: 0 });
+    const voiceCluster = new aws_ecs.Cluster(this, "VoiceCluster", { vpc: voiceVpc });
+    const voiceTaskRole = new aws_iam.Role(this, "VoiceProxyTaskRole", {
+      assumedBy: new aws_iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
+    });
+    voiceTaskRole.addToPolicy(
+      new aws_iam.PolicyStatement({
+        // Nova 2 Sonic is in-region only (no inference profile) — the
+        // bidirectional API is covered by bedrock:InvokeModel.
+        actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+        resources: [
+          `arn:${this.partition}:bedrock:${this.region}::foundation-model/amazon.nova-2-sonic-v1:0`,
+          `arn:${this.partition}:bedrock:*::foundation-model/amazon.nova-2-sonic-v1:0`,
+        ],
+      }),
+    );
+    recipeTools.grantInvoke(voiceTaskRole);
+    const voiceLog = new logs.LogGroup(this, "VoiceProxyLog", {
+      retention: logs.RetentionDays.ONE_WEEK,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    const voiceTaskDef = new aws_ecs.FargateTaskDefinition(this, "VoiceProxyTask", {
+      cpu: 256,
+      memoryLimitMiB: 512,
+      taskRole: voiceTaskRole,
+    });
+    voiceTaskDef.addContainer("VoiceProxy", {
+      image: aws_ecs.ContainerImage.fromAsset(path.join(__dirname, "..", "..", "voice-proxy"), { file: "Dockerfile" }),
+      environment: {
+        PORT: "8080",
+        MODEL_ID: "amazon.nova-2-sonic-v1:0",
+        COGNITO_ISSUER: `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`,
+        COGNITO_CLIENT_ID: client.userPoolClientId,
+        TOOLS_FUNCTION_NAME: recipeTools.functionName,
+      },
+      logging: aws_ecs.LogDriver.awsLogs({ streamPrefix: "voice-proxy", logGroup: voiceLog }),
+    });
+    const voiceAlbSg = new aws_ec2.SecurityGroup(this, "VoiceAlbSg", { vpc: voiceVpc });
+    voiceAlbSg.addIngressRule(aws_ec2.Peer.anyIpv4(), aws_ec2.Port.tcp(443), "voice wss from anywhere (JWT-checked in the proxy)");
+    const voiceSvcSg = new aws_ec2.SecurityGroup(this, "VoiceSvcSg", { vpc: voiceVpc });
+    voiceSvcSg.addIngressRule(voiceAlbSg, aws_ec2.Port.tcp(8080), "proxy traffic from the ALB only");
+    const voiceService = new aws_ecs.FargateService(this, "VoiceService", {
+      cluster: voiceCluster,
+      taskDefinition: voiceTaskDef,
+      desiredCount: 1,
+      vpcSubnets: { subnetType: aws_ec2.SubnetType.PUBLIC },
+      securityGroups: [voiceSvcSg],
+      assignPublicIp: true,
+    });
+    const voiceAlb = new aws_elasticloadbalancingv2.ApplicationLoadBalancer(this, "VoiceAlb", {
+      vpc: voiceVpc,
+      internetFacing: true,
+      securityGroup: voiceAlbSg,
+    });
+    const voiceTarget = voiceAlb
+      .addListener("VoiceHttps", {
+        port: 443,
+        protocol: aws_elasticloadbalancingv2.ApplicationProtocol.HTTPS,
+        certificates: [{ certificateArn: voiceCert.certificateArn }],
+      })
+      .addTargets("VoiceTargets", {
+        port: 8080,
+        protocol: aws_elasticloadbalancingv2.ApplicationProtocol.HTTP,
+        healthCheck: { path: "/healthz", healthyThresholdCount: 2, unhealthyThresholdCount: 4 },
+        deregistrationDelay: Duration.seconds(10),
+        targets: [voiceService],
+      });
+    // voice.<domain> → ALB (alias A record).
+    new aws_route53.ARecord(this, "VoiceAliasRecord", {
+      zone,
+      recordName: voiceDomain,
+      target: aws_route53.RecordTarget.fromAlias(new aws_route53_targets.LoadBalancerTarget(voiceAlb)),
+    });
     // --------------------------------------------------------------- outputs
     // CfnOutput ids match infra/outputs.json keys exactly (deploy uses
     // `cdk deploy --outputs-file` and scripts/write-outputs.js flattens them).
@@ -486,6 +584,7 @@ export class SaucyChefStack extends Stack {
     out("webOrigin", webOriginOutput);
     out("bucket", bucket.bucketName);
     out("tableName", table.tableName);
+    out("voiceWsUrl", `wss://${voiceDomain}`);
     // Not copied into outputs.json (contract keys are fixed); picked up by
     // write-outputs.mjs for infra/build/amplify.json (deploy-frontend.sh).
     out("amplifyAppId", amplifyApp.attrAppId);
