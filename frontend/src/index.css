@@ -449,3 +449,14 @@ h1 {
   gap: 10px;
   min-height: 220px;
 }
+
+.voice-talk {
+  font-size: 1.05rem;
+  padding: 10px 18px;
+}
+
+.voice-replay {
+  font-size: 0.85rem;
+  padding: 2px 8px;
+  margin-left: 8px;
+}
