@@ -73,9 +73,10 @@ are"). Step 5 (voice) is not started.
 
 Bedrock model ids are **config-swappable CDK parameters** (never hardcoded):
 `ocrModelId` (deployed), `embedModelId` `amazon.titan-embed-text-v2:0` [NEW],
-`chatModelId` `global.anthropic.claude-sonnet-5-6` [NEW — availability in
-this account to be verified at deploy; fallback id forms documented in
-`infra/lib/stack.ts`].
+`chatModelId` `us.amazon.nova-2-lite-v1:0` [NEW — verified callable in
+this account (live Converse + toolUse test, 2026-12-28); Anthropic models
+are not callable here — profiles exist but invokes are denied. Config
+-swappable back via `-c chatModelId=…` if that ever changes]
 
 ### Flow: import a recipe from photos (deployed)
 

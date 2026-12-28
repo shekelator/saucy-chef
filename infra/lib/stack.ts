@@ -32,11 +32,13 @@ const DEFAULT_OCR_MODEL_ID = "qwen.qwen3-vl-235b-a22b"; // plain id, verified ca
 // Titan v2 embedding model for the vector index (chat/search step 1). The
 // plain id form; verified callable like the OCR model (see vector-check.mjs).
 const DEFAULT_EMBED_MODEL_ID = "amazon.titan-embed-text-v2:0";
-// Chat model (config-swappable like ocrModelId/embedModelId). Regional
-// inference-profile id for Claude Sonnet on Bedrock; if unavailable in this
-// account, deploy with `-c chatModelId=<id>` (try `us.anthropic.*` or the
-// plain `anthropic.*` form as fallbacks, like the qwen/id discovery).
-const DEFAULT_CHAT_MODEL_ID = "global.anthropic.claude-sonnet-5-6";
+// Chat model (config-swappable like ocrModelId/embedModelId). Nova 2 Lite:
+// Amazon Nova text models are callable in this account (Anthropic models are
+// NOT — profiles exist but invokes are denied), and Nova 2 Lite was verified
+// live via Converse end-to-end: plain reply, and toolUse emission with
+// toolConfig (2026-12-28). Deploy with `-c chatModelId=<id>` to try another
+// model, e.g. `us.anthropic.claude-sonnet-5-6` if account access ever opens.
+const DEFAULT_CHAT_MODEL_ID = "us.amazon.nova-2-lite-v1:0";
 const DEV_ORIGINS = ["http://localhost:5173", "https://localhost:5173"];
 
 export interface SaucyChefStackProps extends StackProps {
