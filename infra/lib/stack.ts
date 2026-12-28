@@ -228,7 +228,7 @@ export class SaucyChefStack extends Stack {
     const apiLog = weekLog("ApiLog");
 
     const processor = new aws_lambda_nodejs.NodejsFunction(this, "Processor", {
-      runtime: aws_lambda.Runtime.NODEJS_22_X,
+      runtime: aws_lambda.Runtime.NODEJS_26_X,
       entry: path.join(BACKEND_DIR, "src", "lambdas", "processor.ts"),
       handler: "handler",
       depsLockFilePath: path.join(BACKEND_DIR, "package-lock.json"),
@@ -265,7 +265,7 @@ export class SaucyChefStack extends Stack {
       extras: Omit<aws_lambda_nodejs.NodejsFunctionProps, "entry" | "handler" | "runtime" | "depsLockFilePath" | "bundling"> = {},
     ) =>
       new aws_lambda_nodejs.NodejsFunction(this, constructId, {
-        runtime: aws_lambda.Runtime.NODEJS_22_X,
+        runtime: aws_lambda.Runtime.NODEJS_26_X,
         entry: path.join(BACKEND_DIR, "src", "lambdas", `${file}.ts`),
         handler: "handler",
         depsLockFilePath: path.join(BACKEND_DIR, "package-lock.json"),
@@ -288,7 +288,7 @@ export class SaucyChefStack extends Stack {
       VECTOR_INDEX_NAME,
     };
     const embedRecipe = new aws_lambda_nodejs.NodejsFunction(this, "EmbedRecipe", {
-      runtime: aws_lambda.Runtime.NODEJS_22_X,
+      runtime: aws_lambda.Runtime.NODEJS_26_X,
       entry: path.join(BACKEND_DIR, "src", "lambdas", "embed-recipe.ts"),
       handler: "handler",
       depsLockFilePath: path.join(BACKEND_DIR, "package-lock.json"),
@@ -373,7 +373,7 @@ export class SaucyChefStack extends Stack {
     // later, the voice proxy — never routed on the public API. It is the
     // ONLY data path a model session has; scoping lives in the handler.
     const recipeTools = new aws_lambda_nodejs.NodejsFunction(this, "RecipeTools", {
-      runtime: aws_lambda.Runtime.NODEJS_22_X,
+      runtime: aws_lambda.Runtime.NODEJS_26_X,
       entry: path.join(BACKEND_DIR, "src", "lambdas", "recipe-tools.ts"),
       handler: "handler",
       depsLockFilePath: path.join(BACKEND_DIR, "package-lock.json"),

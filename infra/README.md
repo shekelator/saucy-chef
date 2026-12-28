@@ -162,7 +162,8 @@ console-style regexp rule is the one deployed.
 native sharp for linux-arm64 (glibc + musl) instead of the host Darwin
 binaries. Verified in `cdk.out` after synth: the processor zip carries
 `@img/sharp-linux-arm64` and `@img/sharp-libvips-linux-arm64` (and musl
-variants), no darwin binaries. Lambda runtime `nodejs22.x`.
+variants), no darwin binaries. Lambda runtime `nodejs26.x`
+(Node 26 active LTS; upgraded from nodejs22.x in Dec 2026 — `Runtime.NODEJS_26_X`).
 
 A shared `LogGroup` per function group (one week retention, both created
 explicitly, passed via `logGroup`) is used instead of
