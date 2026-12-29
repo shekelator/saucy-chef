@@ -528,6 +528,7 @@ export class SaucyChefStack extends Stack {
     });
     voiceTaskDef.addContainer("VoiceProxy", {
       image: aws_ecs.ContainerImage.fromAsset(path.join(__dirname, "..", "..", "voice-proxy"), { file: "Dockerfile" }),
+      portMappings: [{ containerPort: 8080, protocol: aws_ecs.Protocol.TCP }],
       environment: {
         PORT: "8080",
         MODEL_ID: "amazon.nova-2-sonic-v1:0",
