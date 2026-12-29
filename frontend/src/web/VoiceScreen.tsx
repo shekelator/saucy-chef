@@ -133,7 +133,11 @@ export default function VoiceScreen() {
             setHistory([OPENER]);
             setNotice(null);
             ws.send(JSON.stringify({ type: 'start' }));
-            void startMic(ws);
+            void startMic(ws).catch((err) => {
+              setNotice(err instanceof Error ? err.message : 'Microphone could not be started.');
+              setConn('closed');
+              stopVoice(false);
+            });
             break;
           case 'transcript':
             setInterim(String(msg['text'] ?? ''));
@@ -179,41 +183,68 @@ export default function VoiceScreen() {
     })();
   }
 
-  /** getUserMedia + 16 kHz capture → proxy speech frames. */
+  /**
+   * getUserMedia + capture → proxy speech frames.
+   * v2 (Safari fix): create the AudioContext at the DEVICE's native rate
+   * (a forced 16 kHz context yields silence/garbage in Safari's media
+   * pipeline) and resample in code to 16 kHz here — deterministic on every
+   * browser. Failures surface (mic permission etc.), never swallowed.
+   */
   async function startMic(ws: WebSocket) {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+    }).catch((err) => {
+      throw new Error(err instanceof Error && /denied|Permission/i.test(err.message)
+        ? 'Microphone permission was refused — allow it, then tap Talk again.'
+        : 'Microphone could not be started (does the page have mic access?).');
     });
     micStreamRef.current = stream;
-    const ctx = new AudioContext({ sampleRate: 16000 });
+    const ctx = new AudioContext(); // native rate (typically 44.1k/48k)
     sendCtxRef.current = ctx;
     void ctx.resume();
     const source = ctx.createMediaStreamSource(stream);
-    const processor = ctx.createScriptProcessor(1600, 1, 1); // 100 ms at 16 kHz
-    // Note: ScriptProcessorNode is deprecated but the cross-browser choice
-    // (Safari has no AudioWorklet-free path with sampleRate context tweaks).
-    let floatBuf = new Float32Array(0);
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    // ScriptProcessorNode is deprecated but is the cross-browser choice here.
+    const inRate = ctx.sampleRate;
+    const OUT_RATE = 16000;
+    const frameOut = (OUT_RATE * FRAME_MS) / 1000; // 1600 samples @16 kHz
+    let pending = new Float32Array(0); // resampled 16 kHz samples awaiting frame packing
+    let frac = 0; // fractional-sample position for the resampler
     processor.onaudioprocess = (event) => {
       if (ws.readyState !== WebSocket.OPEN) return;
       const input = event.inputBuffer.getChannelData(0);
-      const combined = new Float32Array(floatBuf.length + input.length);
-      combined.set(floatBuf);
-      combined.set(input, floatBuf.length);
-      const frameLen = (16000 * FRAME_MS) / 1000;
-      while (combined.length >= frameLen) {
-        const frame = combined.subarray(0, frameLen);
-        const pcm = new Int16Array(frame.length);
-        for (let i = 0; i < frame.length; i++) {
-          const s = Math.max(-1, Math.min(1, frame[i]));
+      // Linear-interpolation resample input@inRate → OUT_RATE.
+      const step = inRate / OUT_RATE;
+      const outLen = Math.max(0, Math.floor((input.length - frac) / step));
+      const resampled = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const p = frac + i * step;
+        const i0 = Math.floor(p);
+        const t = p - i0;
+        const a = input[i0] ?? 0;
+        const b = input[i0 + 1] ?? a;
+        resampled[i] = a + (b - a) * t;
+      }
+      frac = ((frac + input.length) % step + step) % step;
+      const combined = new Float32Array(pending.length + resampled.length);
+      combined.set(pending);
+      combined.set(resampled, pending.length);
+      const frames = Math.floor(combined.length / frameOut);
+      for (let f = 0; f < frames; f++) {
+        const frame: Float32Array = f === frames - 1 && combined.length % frameOut === 0
+          ? combined.subarray(f * frameOut, (f + 1) * frameOut)
+          : combined.slice(f * frameOut, (f + 1) * frameOut);
+        const pcm = new Int16Array(frameOut);
+        for (let i = 0; i < frameOut; i++) {
+          const s = Math.max(-1, Math.min(1, frame[i] ?? 0));
           pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
         }
         const bytes = new Uint8Array(pcm.buffer);
         let bin = '';
         for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
         ws.send(JSON.stringify({ type: 'speech', audio: btoa(bin) }));
-        combined.set(combined.subarray(frameLen));
-        floatBuf = combined.subarray(0, combined.length - frameLen);
       }
+      pending = combined.slice(frames * frameOut);
     };
     source.connect(processor);
     processor.connect(ctx.destination); // needed for Safari to actually fire

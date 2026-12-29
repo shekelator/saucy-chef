@@ -70,6 +70,7 @@ interface VoiceConnection {
   pastTurns: string[];
   sessionTimer: NodeJS.Timeout;
   renewalTimer: NodeJS.Timeout | null;
+  firstFrameLogged?: boolean;
 }
 
 const active = new Map<string, VoiceConnection>(); // sub → connection (1 per sub)
@@ -180,6 +181,7 @@ async function authorize(ws: WebSocket, msg: Record<string, unknown>): Promise<V
     existing.ws.close(1008, "replaced");
     active.delete(sub);
   }
+  console.log(JSON.stringify({ msg: "voice connect", sub }));
   const fresh: VoiceConnection = {
     ws,
     sub,
