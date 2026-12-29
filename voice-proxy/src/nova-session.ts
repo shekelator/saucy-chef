@@ -117,6 +117,12 @@ export class NovaSession {
   /** User audio (16 kHz PCM16). Starts the audio content on first feed. */
   feedSpeech(pcm16k: Buffer): void {
     if (this.ended) return;
+    // ORDERING BY CONSTRUCTION: Nova requires the first content block to be
+    // SYSTEM role, and a race was observed live (server's .then could lose
+    // to the stream-error path between session start and the system push).
+    // The system prompt is therefore guaranteed here, synchronously, before
+    // any audio content is queued; sendSystemPrompt() is idempotent.
+    if (!this.systemSent) this.sendSystemPrompt();
     this.lastAudioAt = Date.now();
     if (!this.audioContentStarted) {
       this.audioContentStarted = true;

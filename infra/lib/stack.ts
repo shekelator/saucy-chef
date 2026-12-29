@@ -523,8 +523,8 @@ export class SaucyChefStack extends Stack {
       removalPolicy: RemovalPolicy.DESTROY,
     });
     const voiceTaskDef = new aws_ecs.FargateTaskDefinition(this, "VoiceProxyTask", {
-      cpu: 256,
-      memoryLimitMiB: 512,
+      cpu: 512,
+      memoryLimitMiB: 1024, // 512 was OOM-killed mid-session (live, 2026-12-29)
       taskRole: voiceTaskRole,
       runtimePlatform: {
         cpuArchitecture: aws_ecs.CpuArchitecture.ARM64,
