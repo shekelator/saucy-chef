@@ -6,18 +6,22 @@
  * hand-off as the chat screen), and the assistant reply is spoken via the
  * browser SpeechSynthesis API. No new backend, no streaming infra.
  *
- * Reliability notes (learned from a live Safari session — v2):
+ * UI (v3): chat-style — history scrolls, the Talk dock is pinned at the
+ * bottom; bubbles/CSS are shared with the chat screen.
+ *
+ * Reliability notes (live Safari/Chrome sessions, v1..v3):
  * - Tap-per-turn is the DEFAULT: every tap is a fresh user gesture, which is
- *   what unlocks both the mic and the speech engine on Safari/iOS.
- * - TTS is "primed" inside the tap gesture (a silent utterance), because
- *   speak() from an async callback is silently dropped by some engines;
- *   every assistant bubble also has a 🔊 button as a guaranteed-gesture
- *   fallback, and auto-speak that doesn't start within ~600 ms is flagged.
- * - Recognition sessions are recreated fresh for every turn and every echo
- *   restart; restart failures surface ("mic stopped — tap to talk again")
- *   instead of being swallowed behind a lying "listening" banner.
- * - Hands-free mode ("keep listening" toggle, opt-in) loops turn→listen but
- *   has exactly the engine quirks described above.
+ *   what unlocks both the mic and the speech engine on Safari/iOS. The
+ *   engine is "primed" inside the tap gesture (a silent utterance).
+ * - Some engines never fire speechSynthesis `onend` (Chrome quirk): a
+ *   duration watchdog un-sticks the state, the Chrome `paused` state is
+ *   resumed before cancel(), and every assistant bubble keeps a 🔊 button
+ *   as a guaranteed-gesture fallback.
+ * - Recognition sessions are recreated FRESH per turn (stale start()
+ *   attempts throw InvalidStateError and used to be swallowed behind a
+ *   lying "listening" banner); every failure path sets a real notice.
+ * - Hands-free ("keep listening", opt-in) loops turn→listen with the same
+ *   fresh-session handling.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -49,15 +53,23 @@ type RecognitionCtor = new () => SpeechRecognitionLike;
 
 const OPENER: ChatMessage = {
   role: 'assistant',
-  content: 'Voice mode: tap Talk, speak one request, and I answer out loud. Tap Talk again for each request.',
+  content: 'Voice mode: tap Talk, speak one request, and I answer out loud. Then tap Talk again for the next request — or tick “keep listening” for hands-free.',
 };
 
-const SPEAK_START_TIMEOUT_MS = 600;
+/** Grace before/after the duration estimate for engine startup. */
+const SPEAK_LEAD_MS = 600;
+/** Sentence boundary: final result + this much quiet → send. */
+const SEND_QUIET_MS = 900;
+
+/** Conservative TTS estimate; the watchdog only un-sticks a dead engine. */
+function speechDurationMs(text: string): number {
+  return Math.min(45_000, Math.max(3_000, text.length * 55)) + SPEAK_LEAD_MS;
+}
 
 export default function VoiceScreen() {
   const [history, setHistory] = useState<ChatMessage[]>([OPENER]);
   const [focusedRecipeId, setFocusedRecipeId] = useState<string | undefined>(undefined);
-  const [listening, setListening] = useState(false); // mic genuinely open
+  const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [readAloud, setReadAloud] = useState(true);
@@ -65,7 +77,7 @@ export default function VoiceScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [interim, setInterim] = useState('');
 
-  // ---- refs: recognition machinery + fresh-state mirrors ------------------
+  // ---- refs: fresh-state mirrors (recognition callbacks live long) --------
   const historyRef = useRef<ChatMessage[]>(history);
   const focusedRef = useRef<string | undefined>(focusedRecipeId);
   const readAloudRef = useRef(readAloud);
@@ -77,120 +89,149 @@ export default function VoiceScreen() {
   useEffect(() => { keepListeningRef.current = keepListening; }, [keepListening]);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const micWantedRef = useRef(false); // user wants the mic (per turn / hands-free)
-  const speakFlagRef = useRef(false); // did the TTS engine confirm it started?
-  const speakTimerRef = useRef<number | null>(null);
+  const micWantedRef = useRef(false);
+  const speakStartedRef = useRef(false);
+  const speakWatchRef = useRef<number | null>(null);
+  const sendTimerRef = useRef<number | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [history, interim, busy, listening]);
 
-  // Speak within a user gesture when possible (called from click handlers).
+  // ---- cross-callback wiring ----------------------------------------------
+  const micAfterReplyRef = useRef<() => void>(() => { /* replaced below */ });
+  const speakReplyRef = useRef<((text: string) => void) | null>(null);
+  const startRecognitionRef = useRef<((handsFree: boolean) => boolean) | null>(null);
+
+  /** Prime the engine inside a tap gesture (silent utterance). */
   function primeSpeechEngine(): void {
-    // A silent utterance primes Safari/iOS so later programmatic speak()
-    // calls (post-async) are honored on desktop Safari engines.
     try {
+      // Chrome keeps a global paused state across sessions — clear it first.
+      window.speechSynthesis.resume();
+      window.speechSynthesis.cancel();
       const priming = new SpeechSynthesisUtterance(' ');
       priming.volume = 0;
-      window.speechSynthesis.cancel();
       window.speechSynthesis.speak(priming);
     } catch {
       /* engine unavailable — the 🔊 fallback still works */
     }
   }
 
-  /** Speak a reply; flags when the engine never starts (🔊 fallback offered). */
+  function queueRestart(): void {
+    if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+    restartTimerRef.current = window.setTimeout(() => {
+      restartTimerRef.current = null;
+      if (keepListeningRef.current && !busyRef.current && !window.speechSynthesis.speaking) {
+        startRecognitionRef.current?.(true);
+      }
+    }, 1_200);
+  }
+
   function speakReply(text: string): void {
-    if (!readAloudRef.current || text === '') return;
-    speakFlagRef.current = false;
-    setSpeaking(true);
+    if (speakWatchRef.current !== null) {
+      window.clearTimeout(speakWatchRef.current);
+      speakWatchRef.current = null;
+    }
+    window.speechSynthesis.resume();
     window.speechSynthesis.cancel();
+    if (!readAloudRef.current || text === '') {
+      setSpeaking(false);
+      micAfterReplyRef.current();
+      return;
+    }
+    speakStartedRef.current = false;
+    setSpeaking(true);
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'en-US';
     utter.rate = 1.0;
     utter.onstart = () => {
-      speakFlagRef.current = true;
+      speakStartedRef.current = true;
       setSpeaking(true);
     };
     utter.onend = () => {
+      if (speakWatchRef.current !== null) window.clearTimeout(speakWatchRef.current);
+      speakWatchRef.current = null;
       setSpeaking(false);
-      micAfterReply();
+      micAfterReplyRef.current();
     };
-    utter.onerror = () => setSpeaking(false);
+    utter.onerror = () => {
+      if (speakWatchRef.current !== null) window.clearTimeout(speakWatchRef.current);
+      speakWatchRef.current = null;
+      setSpeaking(false);
+      micAfterReplyRef.current();
+    };
     window.speechSynthesis.speak(utter);
-    if (speakTimerRef.current !== null) window.clearTimeout(speakTimerRef.current);
-    speakTimerRef.current = window.setTimeout(() => {
-      if (!speakFlagRef.current) {
-        setSpeaking(false);
-        setNotice('Reply sound needs a tap: use 🔊 next to the last message (or tap Talk next time).');
-        micAfterReply();
+    // Watchdog: engines that never fire onend (Chrome quirk) must un-stick.
+    speakWatchRef.current = window.setTimeout(() => {
+      speakWatchRef.current = null;
+      setSpeaking(false);
+      if (readAloudRef.current && !speakStartedRef.current) {
+        setNotice('Reply sound needs a tap: use 🔊 next to the last message.');
       }
-    }, SPEAK_START_TIMEOUT_MS);
+      window.speechSynthesis.cancel();
+      micAfterReplyRef.current();
+    }, speechDurationMs(text) + SPEAK_LEAD_MS);
   }
 
-  /** Resume the mic after a reply, honoring the mode + genuine state. */
-  function micAfterReply(): void {
-    if (keepListeningRef.current && !busyRef.current) {
-      startRecognition(true);
-    }
-  }
-
-  const sendUtterance = useCallback(async (text: string) => {
-    const trimmed = text.trim();
-    if (trimmed === '' || busyRef.current) {
-      busyRef.current = false;
-      setBusy(false);
-      return;
-    }
-    busyRef.current = true;
-    setBusy(true);
-    setNotice(null);
-    setInterim('');
-    recognitionRef.current?.abort();
-    recognitionRef.current = null;
-    setListening(false);
-    micWantedRef.current = false;
-    try {
-      setHistory((h) => [...h, { role: 'user' as const, content: trimmed }]);
-      const response = await sendChatTurn(
-        historyRef.current.slice(1).concat({ role: 'user', content: trimmed }),
-        focusedRef.current,
-      );
-      const reply = response.reply === ''
-        ? 'I could not finish that in one turn — try again more specifically.'
-        : response.reply;
-      if (response.currentRecipeId !== undefined) {
-        setFocusedRecipeId(response.currentRecipeId);
+  const sendUtterance = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (trimmed === '' || busyRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+        return;
       }
-      setHistory((h) => [...h, { role: 'assistant' as const, content: reply }]);
-      busyRef.current = false;
-      setBusy(false);
-      speakReply(reply);
-    } catch (err) {
-      busyRef.current = false;
-      setBusy(false);
-      if (err instanceof ApiError && err.status === 429) {
-        setNotice('Give me a couple of seconds, then tap Talk again.');
-      } else {
-        setNotice('That turn failed — tap Talk to try again.');
-      }
-    }
-  }, []);
-
-  /** Fresh recognition session (never re-starts a used instance). */
-  const startRecognition = useCallback(
-    (handsFree: boolean) => {
+      busyRef.current = true;
+      setBusy(true);
+      setNotice(null);
+      setInterim('');
+      recognitionRef.current?.abort();
+      recognitionRef.current = null;
+      setListening(false);
+      micWantedRef.current = false;
       try {
-        const Ctor = (window as unknown as { webkitSpeechRecognition?: RecognitionCtor }).webkitSpeechRecognition;
-        const Ctor2 = (window as unknown as { SpeechRecognition?: RecognitionCtor }).SpeechRecognition;
-        const Impl = Ctor ?? Ctor2;
+        setHistory((h) => [...h, { role: 'user' as const, content: trimmed }]);
+        const response = await sendChatTurn(
+          historyRef.current.slice(1).concat({ role: 'user', content: trimmed }),
+          focusedRef.current,
+        );
+        const reply =
+          response.reply === ''
+            ? 'I could not finish that in one turn — try again more specifically.'
+            : response.reply;
+        if (response.currentRecipeId !== undefined) {
+          setFocusedRecipeId(response.currentRecipeId);
+        }
+        setHistory((h) => [...h, { role: 'assistant' as const, content: reply }]);
+        busyRef.current = false;
+        setBusy(false);
+        speakReplyRef.current?.(reply);
+      } catch (err) {
+        busyRef.current = false;
+        setBusy(false);
+        if (err instanceof ApiError && err.status === 429) {
+          setNotice('Give me a couple of seconds, then tap Talk again.');
+        } else {
+          setNotice('That turn failed — tap Talk to try again.');
+        }
+      }
+    },
+    [],
+  );
+
+  const startRecognition = useCallback(
+    (handsFree: boolean): boolean => {
+      try {
+        const w = window as unknown as { webkitSpeechRecognition?: RecognitionCtor; SpeechRecognition?: RecognitionCtor };
+        const Impl = w.SpeechRecognition ?? w.webkitSpeechRecognition;
         if (!Impl) {
           setNotice('Voice input needs Safari 14.1+ or Chrome.');
           return false;
         }
         micWantedRef.current = true;
-        const rec = new Impl();
+        const rec = new Impl(); // ALWAYS a fresh instance
         rec.continuous = false; // one utterance per session: predictable end
         rec.interimResults = true;
         rec.lang = 'en-US';
@@ -211,7 +252,13 @@ export default function VoiceScreen() {
           if (sawFinal) {
             finalText += (finalText === '' ? '' : ' ') + chunk;
             setInterim(finalText);
-            rec.stop(); // sentence complete → proceed
+            // Sentence boundary: final text + quiet → send (the engine's own
+            // end just confirms; the timer keeps the pace predictable).
+            if (sendTimerRef.current !== null) window.clearTimeout(sendTimerRef.current);
+            sendTimerRef.current = window.setTimeout(() => {
+              sendTimerRef.current = null;
+              rec.stop();
+            }, SEND_QUIET_MS);
           } else {
             setInterim(finalText === '' ? chunk : `${finalText} ${chunk}`);
           }
@@ -231,25 +278,27 @@ export default function VoiceScreen() {
         rec.onend = () => {
           recognitionRef.current = null;
           setListening(false);
+          if (sendTimerRef.current !== null) {
+            window.clearTimeout(sendTimerRef.current);
+            sendTimerRef.current = null;
+          }
           const text = finalText;
           finalText = '';
           if (text !== '') {
             void sendUtterance(text);
-          } else if (micWantedRef.current && handsFree) {
-            // hands-free loop heard nothing — restart after a beat
-            window.setTimeout(() => {
-              if (keepListeningRef.current && !busyRef.current) startRecognition(true);
-            }, 900);
+          } else if (handsFree && micWantedRef.current) {
+            queueRestart(); // hands-free heard nothing — try again shortly
           }
         };
         recognitionRef.current = rec;
         rec.start();
         setListening(true);
         return true;
-      } catch {
+      } catch (err) {
         recognitionRef.current = null;
         micWantedRef.current = false;
         setListening(false);
+        console.log(JSON.stringify({ msg: 'voice recognition start failed', error: String(err) }));
         setNotice('The mic engine refused to start — tap Talk again.');
         return false;
       }
@@ -257,26 +306,43 @@ export default function VoiceScreen() {
     [sendUtterance],
   );
 
-  /** Tap handler: one turn — gesture unlocks mic + speech engine. */
-  function talkOnce() {
-    setNotice(null);
-    primeSpeechEngine();
-    setInterim('');
-    startRecognition(false);
-  }
+  // Wire the cross-callback refs to the latest closures (every render).
+  useEffect(() => {
+    micAfterReplyRef.current = () => {
+      if (keepListeningRef.current && !busyRef.current) queueRestart();
+    };
+    speakReplyRef.current = (text) => speakReply(text);
+    startRecognitionRef.current = (handsFree) => startRecognition(handsFree);
+  });
 
-  function stopEverything() {
-    micWantedRef.current = false;
-    recognitionRef.current?.abort();
-    recognitionRef.current = null;
-    setListening(false);
-    setInterim('');
-    if (speakTimerRef.current !== null) {
-      window.clearTimeout(speakTimerRef.current);
-      speakTimerRef.current = null;
+  /** The single Talk button: state-aware tap. */
+  function onTalkTap(): void {
+    // Always clear a potentially stuck speech state first.
+    if (speakWatchRef.current !== null) {
+      window.clearTimeout(speakWatchRef.current);
+      speakWatchRef.current = null;
     }
+    window.speechSynthesis.resume();
     window.speechSynthesis.cancel();
     setSpeaking(false);
+
+    if (listening) {
+      // Mid-utterance tap = user finished talking early.
+      micWantedRef.current = false;
+      recognitionRef.current?.stop();
+      return;
+    }
+    if (busy) return; // reply in flight; wait
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    setNotice(null);
+    setInterim('');
+    primeSpeechEngine();
+    if (!startRecognitionRef.current?.(keepListening)) {
+      setNotice('Tap Talk again.');
+    }
   }
 
   useEffect(() => () => {
@@ -286,51 +352,6 @@ export default function VoiceScreen() {
 
   return (
     <div className="voice-screen">
-      <div className="voice-head">
-        <h2>Voice</h2>
-        <label className="voice-mute" title="Hands-free is convenient but browser engines are flakier at auto-restarting the mic.">
-          <input
-            type="checkbox"
-            checked={keepListening}
-            onChange={(event) => {
-              setKeepListening(event.target.checked);
-            }}
-          />
-          keep listening
-        </label>
-        <label className="voice-mute">
-          <input
-            type="checkbox"
-            checked={readAloud}
-            onChange={(event) => setReadAloud(event.target.checked)}
-          />
-          read replies aloud
-        </label>
-      </div>
-      <button
-        type="button"
-        className="button primary voice-talk"
-        onClick={() => {
-          if (listening || busy || speaking) {
-            stopEverything();
-          } else if (keepListening && !listening) {
-            primeSpeechEngine();
-            if (!startRecognition(true)) {
-              setNotice('Tap Talk to begin.');
-            }
-          } else {
-            talkOnce();
-          }
-        }}
-      >
-        {busy ? 'Answering…' : speaking ? 'Speaking… (tap to stop)' : listening ? 'Listening… (tap when done)' : 'Talk'}
-      </button>
-      {notice && (
-        <div className="banner banner-error" role="alert">
-          {notice}
-        </div>
-      )}
-      {interim !== '' && <div className="banner" role="status">…{interim}</div>}
       <div className="voice-log" aria-live="polite">
         {history.map((message, index) => {
           const speakable = message.role === 'assistant' && index > 0;
@@ -354,6 +375,43 @@ export default function VoiceScreen() {
           );
         })}
         <div ref={endRef} />
+      </div>
+      <div className="voice-dock">
+        {notice && (
+          <div className="banner banner-error" role="alert">
+            {notice}
+          </div>
+        )}
+        {interim !== '' && <div className="banner" role="status">…{interim}</div>}
+        <div className="voice-dock-row">
+          <button type="button" className="button primary voice-talk" onClick={onTalkTap}>
+            {busy ? 'Answering…' : speaking ? 'Speaking… (tap to stop)' : listening ? 'Listening… (tap when done)' : 'Talk'}
+          </button>
+          <label className="voice-mute" title="Hands-free is convenient but flakier across browser engines; tap-per-turn is the reliable default.">
+            <input
+              type="checkbox"
+              checked={keepListening}
+              onChange={(event) => {
+                setKeepListening(event.target.checked);
+                if (!event.target.checked) {
+                  if (restartTimerRef.current !== null) {
+                    window.clearTimeout(restartTimerRef.current);
+                    restartTimerRef.current = null;
+                  }
+                }
+              }}
+            />
+            keep listening
+          </label>
+          <label className="voice-mute">
+            <input
+              type="checkbox"
+              checked={readAloud}
+              onChange={(event) => setReadAloud(event.target.checked)}
+            />
+            replies aloud
+          </label>
+        </div>
       </div>
     </div>
   );

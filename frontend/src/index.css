@@ -460,3 +460,36 @@ h1 {
   padding: 2px 8px;
   margin-left: 8px;
 }
+
+/* v3: chat-style layout — log scrolls, Talk dock pinned */
+.voice-screen {
+  height: calc(100dvh - 130px);
+  min-height: 420px;
+}
+
+.voice-log {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.voice-dock {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg, #fff);
+  padding: 10px 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.voice-dock-row .voice-talk {
+  font-size: 1.05rem;
+  padding: 10px 22px;
+}
