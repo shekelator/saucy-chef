@@ -16,6 +16,7 @@ import {
   aws_s3,
 } from "aws-cdk-lib";
 import * as aws_acm from "aws-cdk-lib/aws-certificatemanager";
+import * as aws_ecr from "aws-cdk-lib/aws-ecr";
 import * as aws_elasticloadbalancingv2 from "aws-cdk-lib/aws-elasticloadbalancingv2";
 import * as aws_route53 from "aws-cdk-lib/aws-route53";
 import * as aws_route53_targets from "aws-cdk-lib/aws-route53-targets";
@@ -525,9 +526,18 @@ export class SaucyChefStack extends Stack {
       cpu: 256,
       memoryLimitMiB: 512,
       taskRole: voiceTaskRole,
+      runtimePlatform: {
+        cpuArchitecture: aws_ecs.CpuArchitecture.ARM64,
+        operatingSystemFamily: aws_ecs.OperatingSystemFamily.LINUX,
+      },
     });
+    // The image is pushed to ECR directly by infra/scripts/deploy-voice-image.sh
+    // (buildx --provenance=false): Docker 29's containerd store always
+    // produces manifest-index images that the CDK asset publisher's legacy
+    // `docker push` cannot publish. Import the (script-created) repo.
+    const voiceProxyRepo = aws_ecr.Repository.fromRepositoryName(this, "VoiceProxyRepoImage", "saucy-chef-voice-proxy");
     voiceTaskDef.addContainer("VoiceProxy", {
-      image: aws_ecs.ContainerImage.fromAsset(path.join(__dirname, "..", "..", "voice-proxy"), { file: "Dockerfile" }),
+      image: aws_ecs.ContainerImage.fromEcrRepository(voiceProxyRepo, "current"),
       portMappings: [{ containerPort: 8080, protocol: aws_ecs.Protocol.TCP }],
       environment: {
         PORT: "8080",
