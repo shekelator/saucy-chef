@@ -280,6 +280,8 @@ export class NovaSession {
     if (pending && this.onToolContentEndResult) this.onToolContentEndResult(pending);
   }
 
+  private inputCount = 0;
+
   private createIterable(): AsyncIterable<{ chunk: { bytes: Uint8Array } }> {
     const session = this;
     return {
@@ -289,6 +291,11 @@ export class NovaSession {
             for (;;) {
               if (session.queue.length > 0) {
                 const nextEvent = session.queue.shift()!;
+                session.inputCount += 1;
+                if (session.inputCount <= 10 || session.inputCount % 40 === 0) {
+                  const kind = Object.keys(nextEvent.event ?? {})[0] ?? "?";
+                  console.log(JSON.stringify({ msg: "input chunk consumed", kind, n: session.inputCount }));
+                }
                 return { value: { chunk: { bytes: new TextEncoder().encode(JSON.stringify(nextEvent)) } }, done: false };
               }
               if (session.upstreamClosed) return { value: undefined, done: true };

@@ -55,6 +55,8 @@ Rules for voice:
 - Your answers are spoken aloud: plain short sentences, no lists longer than three items, no markdown, no emoji.
 - Recipe ids are opaque strings that live inside tool results; never speak them and never ask the user for one.
 - For search results, name the top matches briefly and ask which one to open.
+- Keep answers short and focused on the user's question; if you need to read a recipe, summarize it first and ask if they want the full text. 
+- When returning search results, do not include non-matching results.
 - When walking through a recipe, read the stored steps one at a time and wait for "next".`;
 
 interface VoiceConnection {
@@ -71,6 +73,7 @@ interface VoiceConnection {
   sessionTimer: NodeJS.Timeout;
   renewalTimer: NodeJS.Timeout | null;
   firstFrameLogged?: boolean;
+  lastNovaStartAt?: number;
 }
 
 const active = new Map<string, VoiceConnection>(); // sub → connection (1 per sub)
@@ -205,6 +208,7 @@ async function authorize(ws: WebSocket, msg: Record<string, unknown>): Promise<V
 /** Starts (or renews) the Nova session for a connection. */
 const t0 = Symbol.for('novaStart');
 function novaStart(conn: VoiceConnection): void {
+  conn.lastNovaStartAt = Date.now();
   const t0 = Date.now();
   const contextReplay =
     conn.pastTurns.length > 0
