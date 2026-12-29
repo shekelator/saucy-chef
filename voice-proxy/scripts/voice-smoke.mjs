@@ -29,7 +29,7 @@ const WAV = wavIdx >= 0 ? args[wavIdx + 1] : undefined;
 const SKIP_AUDIO = flag("skip-audio") || !WAV;
 
 const outputs = JSON.parse(readFileSync(join(repoRoot, "infra", "outputs.json"), "utf8"));
-const WS_URL = outputs.voiceWsUrl;
+const WS_URL = process.env.VOICE_WS_URL || outputs.voiceWsUrl;
 if (!WS_URL) {
   console.error(JSON.stringify({ msg: "voice-smoke FAIL", reason: "no voiceWsUrl in infra/outputs.json (voice stack piece not deployed)" }));
   process.exit(1);
@@ -133,37 +133,60 @@ function waitFor(ws, types, timeoutMs) {
 
   const pcm = readFileSync(WAV).subarray(44);
   const CHUNK = 16000 * 2 * 0.1; // 100 ms
-  const feedPromise = (async () => {
+  let transcripts = 0;
+  let audioChunks = 0;
+  let seenAny = 0;
+  // ws-package listener: .addEventListener gives (event.data, like DOM);
+  // .on("message", (data, isBinary)) does NOT — mixing the two cost a
+  // whole debugging cycle (frames looked like "undefined" client-side).
+  ws.addEventListener("message", (event) => {
+    let m;
+    try {
+      m = JSON.parse(String(event.data));
+    } catch {
+      if (seenAny < 3) { console.log(JSON.stringify({ msg: "non-json frame", preview: String(event.data).slice(0, 80) })); seenAny++; }
+      return;
+    }
+    if (seenAny < 8) { console.log(JSON.stringify({ msg: "frame", type: m.type, keys: Object.keys(m).join(",") })); seenAny++; }
+    if (m.type === "transcript" && String(m.text ?? "").trim() !== "") {
+      transcripts += 1;
+      console.log(JSON.stringify({ msg: "transcript seen", text: String(m.text).slice(0, 120) }));
+    }
+    if (m.type === "reply" && typeof m.audio === "string") {
+      audioChunks += 1;
+    }
+    if (m.type === "notice") {
+      console.log(JSON.stringify({ msg: "proxy notice", message: String(m.message).slice(0, 120) }));
+    }
+  });
+
+  // Feed speech at realtime pace, then keep idle silence flowing like a live
+  // mic (the 55 s silent-gap cap); exit on the first assistant audio.
+  void (async () => {
     for (let off = 0; off < pcm.length; off += CHUNK) {
       ws.send(JSON.stringify({ type: "speech", audio: pcm.subarray(off, off + CHUNK).toString("base64") }));
-      await new Promise((r) => setTimeout(r, 100)); // realtime pace
+      await new Promise((r) => setTimeout(r, 100));
     }
-    // keep idle silence flowing like a live mic (55 s gap cap)
+    console.log(JSON.stringify({ msg: "speech fed" }));
     const silence = Buffer.alloc(CHUNK);
-    for (let i = 0; i < 80; i++) {
+    while (true) {
       ws.send(JSON.stringify({ type: "speech", audio: silence.toString("base64") }));
       await new Promise((r) => setTimeout(r, 100));
     }
   })();
 
-  const transcriptOrReply = await (async () => {
-    const timer = setTimeout(() => ws.emit("error", new Error("timeout")), 45_000);
-    ws.on("message", (event) => {
-      let m;
-      try {
-        m = JSON.parse(String(event.data));
-      } catch {
-        return;
-      }
-      if (m.type === "transcript" || (m.type === "reply" && typeof m.audio === "string")) {
-        clearTimeout(timer);
-      }
-      if (m.type === "reply" && typeof m.audio === "string") {
-        console.log(JSON.stringify({ msg: "voice-smoke heard a reply (audio chunk)" }));
-        ws.close(1000, "done");
-        process.exit(0);
-      }
-    });
-  })();
-  void transcriptOrReply;
+  const deadline = Date.now() + 50_000;
+  for (;;) {
+    if (audioChunks > 0) {
+      console.log(JSON.stringify({ msg: "VOICE SMOKE PASS (full audio round trip)", transcripts, audioChunks }));
+      ws.close(1000, "done");
+      process.exit(0);
+    }
+    if (Date.now() > deadline) {
+      console.error(JSON.stringify({ msg: "voice-smoke FAIL", step: "audio", transcripts, audioChunks }));
+      ws.close(1013, "timeout");
+      process.exit(1);
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
 }

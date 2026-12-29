@@ -2,6 +2,7 @@
   "saucy-chef-mvp": {
     "bucket": "saucy-chef-mvp-images2d38c313-2rr8hnj5fitn",
     "userPoolWebClientId": "g6psrcc2sna53p8m2o4fpjbfa",
+    "voiceWsUrl": "wss://voice.saucy-chef.dnix.us",
     "amplifyAppId": "d2se6zhyf1rerl",
     "apiUrl": "https://hod1li1e3f.execute-api.us-east-1.amazonaws.com/",
     "webOrigin": "https://main.d2se6zhyf1rerl.amplifyapp.com",

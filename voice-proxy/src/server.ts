@@ -61,6 +61,9 @@ interface VoiceConnection {
   ws: WebSocket;
   sub: string;
   nova: NovaSession | null;
+  novaReady: boolean;
+  /** audio frames (b64) buffered until the Nova session is live (see novaStart) */
+  speechBuffer: string[];
   novaStarted: number;
   focusedRecipeId?: string | undefined;
   lastAudioAt: number;
@@ -134,12 +137,16 @@ async function handleConnection(ws: WebSocket): Promise<void> {
           send(ws, { type: "ready" });
           break;
         case "speech": {
-          if (typeof msg["audio"] !== "string") return;
-          conn.lastAudioAt = Date.now();
+          if (typeof msg["audio"] !== "string") return;          conn.lastAudioAt = Date.now();
           if (conn.nova === null) {
-            novaStart(conn); // audio resumes feeding on the next frames
-          } else {
+            novaStart(conn); // first frame boots the session
+            conn.speechBuffer.push(msg["audio"]);
+          } else if (conn.novaReady) {
             conn.nova.feedSpeech(Buffer.from(msg["audio"], "base64"));
+          } else {
+            // session booting — buffer so ordering (system prompt before
+            // audio) stays strict; the buffer is flushed in novaStart's .then
+            conn.speechBuffer.push(msg["audio"]);
           }
           break;
         }
@@ -177,6 +184,8 @@ async function authorize(ws: WebSocket, msg: Record<string, unknown>): Promise<V
     ws,
     sub,
     nova: null,
+    novaReady: false,
+    speechBuffer: [],
     novaStarted: 0,
     lastAudioAt: Date.now(),
     pastTurns: [],
@@ -192,7 +201,9 @@ async function authorize(ws: WebSocket, msg: Record<string, unknown>): Promise<V
 }
 
 /** Starts (or renews) the Nova session for a connection. */
+const t0 = Symbol.for('novaStart');
 function novaStart(conn: VoiceConnection): void {
+  const t0 = Date.now();
   const contextReplay =
     conn.pastTurns.length > 0
       ? `\nRecent turns in this voice session (for continuity):\n${conn.pastTurns.slice(-6).join("\n")}`
@@ -255,6 +266,11 @@ function novaStart(conn: VoiceConnection): void {
     .start()
     .then(() => {
       nova.sendSystemPrompt();
+      conn.novaReady = true;
+      for (const frame of conn.speechBuffer) {
+        nova.feedSpeech(Buffer.from(frame, "base64"));
+      }
+      conn.speechBuffer = [];
       scheduleRenewal(conn);
     })
     .catch((err) => {
@@ -282,9 +298,11 @@ function renewNova(conn: VoiceConnection): void {
     conn.renewalTimer = setTimeout(() => renewNova(conn), 3_000);
     return;
   }
+  if (conn.renewalTimer !== null) clearTimeout(conn.renewalTimer);
   conn.renewalTimer = null;
   nova.end();
   conn.nova = null;
+  conn.novaReady = false;
   novaStart(conn);
 }
 

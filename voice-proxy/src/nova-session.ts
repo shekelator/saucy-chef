@@ -30,6 +30,8 @@ export interface ToolSpec {
 }
 
 export interface NovaCallbacks {
+  /** every raw output event (debug/inspection; may be undefined) */
+  onRawEvent?: (event: Record<string, unknown>) => void;
   /** user speech transcript (as the ASR heard it) */
   onUserTranscript: (text: string) => void;
   /** assistant text, possibly partial (generationStage SPECULATIVE) */
@@ -197,7 +199,13 @@ export class NovaSession {
       audioOutputConfiguration: { ...AUDIO_OUT_BASE, voiceId: this.voiceId },
     };
     if (this.toolSpecs.length > 0) {
-      prompt["toolConfiguration"] = { tools: this.toolSpecs.map((t) => ({ toolSpec: { name: t.name, description: t.description, inputSchema: { json: t.inputSchema } } })) };
+      // VERIFIED live (2026-12-29 shape bisect): Nova 2 Sonic rejects the
+      // Converse-style shape (tools[].toolSpec.inputSchema.json and
+      // toolUseOutputConfiguration) with "Unable to parse input chunk". The
+      // accepted shape is plain objects with a bare JSON schema.
+      prompt["toolConfiguration"] = {
+        tools: this.toolSpecs.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+      };
     }
     this.queue.push(...[
       { event: { sessionStart: { inferenceConfiguration: { maxTokens: 1024, topP: 0.9, temperature: 0.7 }, turnDetectionConfiguration: { endpointingSensitivity: "HIGH" } } } },
@@ -205,9 +213,15 @@ export class NovaSession {
     ]);
   }
 
-  /** Declares the system prompt; called by the proxy right after start(). */
+  /**
+   * Declares the system prompt. MUST be called (with audio buffered) before
+   * any audio content is fed: Nova requires the first content block to be
+   * SYSTEM role, and with toolConfiguration in promptStart this ordering is
+   * strict (parse errors otherwise — bisected live 2026-12-29).
+   */
   sendSystemPrompt(): void {
-    if (this.ended) return;
+    if (this.ended || this.systemSent) return;
+    this.systemSent = true;
     const contentName = randomUUID();
     this.push({ event: { contentStart: { promptName: this.promptName, contentName, role: "SYSTEM", type: "TEXT", interactive: true, textInputConfiguration: { mediaType: "text/plain" } } } });
     this.push({ event: { textInput: { promptName: this.promptName, contentName, content: this.systemPrompt } } });
@@ -217,6 +231,7 @@ export class NovaSession {
   private handleOutput(json: unknown): void {
     const ev = (json as { event?: Record<string, unknown> })?.event;
     if (!ev || typeof ev !== "object") return;
+    this.cb.onRawEvent?.(ev);
     if (typeof ev["contentStart"] === "object" && ev["contentStart"] !== null) {
       const cs = ev["contentStart"] as { role?: string; additionalModelFields?: string };
       let final = true;
@@ -249,6 +264,7 @@ export class NovaSession {
     }
   }
 
+  private systemSent = false;
   private assistantRole = false;
   private pendingTool: { toolUseId: string; toolName: string; argsJson: string } | null = null;
   private onToolContentEndResult: ((args: { toolUseId: string; toolName: string; argsJson: string }) => void) | null = null;
