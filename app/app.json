@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "saucy chef",
+    "slug": "saucy-chef-app",
+    "version": "0.1.0",
+    "scheme": "saucychef",
+    "ios": {
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "The assistant needs the microphone for live voice conversations about your recipes."
+      }
+    },
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

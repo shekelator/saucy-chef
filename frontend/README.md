@@ -9,6 +9,9 @@ here.
 - `src/auth.ts` and `src/api.ts` hold ALL auth + network access and must stay
   platform-neutral (no `window`/DOM, no react-dom imports). Verified: both
   use only `fetch`/`FormData`/`setTimeout`, which Expo ships.
+- The Expo client itself lives in `../app/` — it imports THIS directory's
+  platform-neutral files directly (Metro watchFolders + tsconfig include;
+  see `../docs/app-design.md` and `../app/README.md`).
 - `src/types.ts` mirrors the server doc schema. `src/markdown.ts` (doc →
   markdown) is platform-neutral too, so Expo can reuse it.
 - `src/uuid.ts` avoids `crypto.randomUUID` (absent in React Native).

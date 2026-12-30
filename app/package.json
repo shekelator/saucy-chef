@@ -1,0 +1,42 @@
+{
+  "name": "saucy-chef-app",
+  "private": true,
+  "version": "0.0.0",
+  "main": "expo-router/entry",
+  "scripts": {
+    "start": "node scripts/gen-config.mjs && expo start",
+    "ios": "node scripts/gen-config.mjs && expo run:ios",
+    "typecheck": "node scripts/gen-config.mjs && tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-amplify/react-native": "~1.2.0",
+    "@react-native-async-storage/async-storage": "1.23.1",
+    "aws-amplify": "^6.22.3",
+    "expo": "~52.0.28",
+    "expo-av": "~15.0.2",
+    "expo-constants": "~17.0.6",
+    "expo-file-system": "~18.0.10",
+    "expo-linking": "~7.0.5",
+    "expo-router": "~4.0.17",
+    "expo-status-bar": "~2.0.1",
+    "react": "18.3.1",
+    "react-native": "0.76.9",
+    "react-native-get-random-values": "~1.11.0",
+    "react-native-live-audio-stream": "~1.1.1",
+    "react-native-screens": "~4.4.0",
+    "react-native-safe-area-context": "4.12.0",
+    "react-native-url-polyfill": "^2.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "~18.3.12",
+    "typescript": "^5.9.2"
+  },
+  "expo": {
+    "doctor": {
+      "reactNativeDirectoryCheck": {
+        "listUnknownPackages": false,
+        "exclude": ["expo-av", "react-native-live-audio-stream"]
+      }
+    }
+  }
+}
