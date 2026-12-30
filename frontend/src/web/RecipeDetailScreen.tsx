@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import { deleteRecipe, getRecipe, markRecipeMade } from '../api';
+import { purgeCachedRecipe, readCachedRecipe, writeCachedRecipe } from '../cache';
 import type { RecipeDetail } from '../types';
 import { docToMarkdown } from '../markdown';
 import StatusChip, { type ChipState } from './StatusChip';
@@ -16,19 +17,24 @@ import { ErrorNotice } from './errors';
 export default function RecipeDetailScreen() {
   const { recipeId = '' } = useParams();
   const navigate = useNavigate();
-  const [detail, setDetail] = useState<RecipeDetail | null>(null);
+  // stale-while-revalidate: paint the cached doc instantly, then freshen
+  const cachedDetail = readCachedRecipe(recipeId);
+  const [detail, setDetail] = useState<RecipeDetail | null>(cachedDetail);
   const [error, setError] = useState<unknown>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(cachedDetail === null);
   const [deleting, setDeleting] = useState(false);
   const [marking, setMarking] = useState(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
-      setDetail(await getRecipe(recipeId));
+      const fresh = await getRecipe(recipeId);
+      setDetail(fresh);
+      if (fresh.status === 'ready') writeCachedRecipe(recipeId, fresh);
+      else purgeCachedRecipe(recipeId); // failed/pending/deleted docs aren't worth caching
     } catch (err) {
-      setError(err);
+      // a cache hit still renders; only surface the error when we had nothing
+      setError((current: unknown) => (readCachedRecipe(recipeId) === null ? err : current));
     } finally {
       setLoading(false);
     }
@@ -45,6 +51,7 @@ export default function RecipeDetailScreen() {
     setDeleting(true);
     try {
       await deleteRecipe(detail.recipeId);
+      purgeCachedRecipe(detail.recipeId); // the list refetch will drop it too
       navigate('/');
     } catch (err) {
       setDeleting(false);
@@ -63,7 +70,9 @@ export default function RecipeDetailScreen() {
         const dates = prev.madeDates ?? [];
         const last = dates[dates.length - 1]?.slice(0, 10);
         const updated = last === res.lastMade.slice(0, 10) ? dates : [...dates, res.lastMade];
-        return { ...prev, madeDates: updated, lastMade: res.lastMade };
+        const next: RecipeDetail = { ...prev, madeDates: updated, lastMade: res.lastMade };
+        writeCachedRecipe(recipeId, next); // "made" bumped server state; keep the cache level
+        return next;
       });
     } catch (err) {
       setError(err);
