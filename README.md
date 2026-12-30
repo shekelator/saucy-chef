@@ -141,6 +141,7 @@ are not callable here — profiles exist but invokes are denied. Config
 | `backend/` | Lambda source + tests (Node/TS) | see `backend/README.md` |
 | `infra/` | AWS CDK stack (Cognito, API GW, Lambda, DynamoDB, S3, hosting) | see `infra/README.md` |
 | `frontend/` | Vite + React SPA (Amplify auth, upload, list, markdown view, chat screen) | see `frontend/README.md` |
+| `app/` | Expo (React Native, iOS-first) client skeleton — imports `frontend/src/`'s platform-neutral layer directly; see `app/README.md` + `docs/app-design.md` | see `app/README.md` |
 | `../plans/` | the storage plan and the chat+voice plan (with step status) | written |
 
 ## Where we are (update this when status changes)

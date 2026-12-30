@@ -1,0 +1,7 @@
+# app package-local ignores (generated / local state)
+src/config.ts
+.expo/
+*.ipa
+*.simbuild/
+ios/
+android/
