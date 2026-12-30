@@ -68,6 +68,20 @@ Flows:
 3. Home screen: list of recipes (manifest + names from doc.title, cached after first fetch of each).
 4. Detail screen: fetch recipe, render doc → markdown (`react-markdown` or `marked`) → display. JSON→markdown conversion happens in the frontend.
 
+## Client read-cache (SPA; "local-first" tier 1+2)
+
+- The SPA keeps a **stale-while-revalidate read cache** in `localStorage`
+  (`frontend/src/cache.ts`; the React Native client swaps this one file for an
+  AsyncStorage adapter — everything above it is untouched). Cached:
+  - the **manifest** (capped 500 entries, newest-first),
+  - each **recipe detail** (capped 100, LRU) — keyed by the recipe `version`.
+- Presigned `imageUrls` are never cached (15-min expiry). The server remains
+  the single source of truth: reads paint from cache, then revalidate via the
+  normal endpoints; a `version` bump (manifest) or any fresh fetch replaces
+  the cached entry, and mutations ("made", delete) update/purge it immediately.
+- No server changes and no offline-write queue: this is a read-only freshness
+  cache; chat/voice behavior is unchanged.
+
 ## Deployment
 
 - `infra/` deploys the AWS stack (CDK bootstrap + deploy approved; region us-east-1).

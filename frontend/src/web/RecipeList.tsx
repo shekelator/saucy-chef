@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getRecipeManifest } from '../api';
+import { readCachedManifest, writeCachedManifest } from '../cache';
 import type { RecipeManifestEntry } from '../types';
 import StatusChip, { type ChipState } from './StatusChip';
 import { ErrorNotice } from './errors';
@@ -22,7 +23,12 @@ function displayName(entry: RecipeManifestEntry): string {
 }
 
 export default function RecipeList({ nonce }: { nonce: number }) {
-  const [entries, setEntries] = useState<RecipeManifestEntry[] | null>(null);
+  // stale-while-revalidate: paint the cached manifest instantly, then refresh
+  const cached = readCachedManifest();
+  const [entries, setEntries] = useState<RecipeManifestEntry[] | null>(
+    cached === null ? null : cached.filter((entry) => !entry.deleted).sort(sortByNewest),
+  );
+  const [revalidating, setRevalidating] = useState(cached !== null);
   const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {
@@ -31,15 +37,22 @@ export default function RecipeList({ nonce }: { nonce: number }) {
       try {
         const { recipes } = await getRecipeManifest();
         if (cancelled) return;
+        writeCachedManifest(recipes);
         setEntries(recipes.filter((entry) => !entry.deleted).sort(sortByNewest));
         setError(null);
+        setRevalidating(false);
       } catch (err) {
-        if (!cancelled) setError(err);
+        if (cancelled) return;
+        // a cache hit stays on screen (it is what the user sees anyway);
+        // only a cold fetch failure is surfaced
+        if (entries === null) setError(err);
+        else setRevalidating(false);
       }
     })();
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nonce]);
 
   if (error) return <ErrorNotice error={error} />;
@@ -50,6 +63,11 @@ export default function RecipeList({ nonce }: { nonce: number }) {
 
   return (
     <ul className="recipe-list">
+      {revalidating && (
+        <li className="muted" aria-live="polite" style={{ listStyle: 'none', fontSize: '0.85rem' }}>
+          refreshing…
+        </li>
+      )}
       {entries.map((entry) => {
         const state = chipState(entry);
         return (
