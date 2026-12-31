@@ -161,6 +161,15 @@ are not callable here — profiles exist but invokes are denied. Config
 - [ ] **Deploy chat steps 1–4** (two-phase `deploy.sh`) and run the gate
   scripts in that order; settle the two live unknowns (`dynamodb:SearchVectors`
   action name; `chatModelId` callable in this account).
+- [x] Recipe URL import coded + unit-tested locally (2026-12-31; 181 backend
+  vitest tests green; contract updated): `POST /recipes {recipeId, url}` →
+  processor scrapes the page with Firecrawl (key in SSM SecureString
+  `/saucy-chef/firecrawl-api-key`) and transcribes it with a text variant
+  of the OCR prompt; home screen gains an "Import from a recipe page" card.
+- [ ] **Deploy the URL import** alongside chat steps 1–4; set the Firecrawl
+  key out-of-band with one command (no redeploy needed, before or after):
+  `aws ssm put-parameter --name /saucy-chef/firecrawl-api-key --type SecureString
+  --value "<key>" --region us-east-1 --overwrite` — see `infra/README.md`.
 - [ ] Voice (step 5): Nova Sonic + Fargate proxy + WebSocket API + voice UI.
 - [ ] End-to-end smoke from the phone (v1 flow) with a real email.
 

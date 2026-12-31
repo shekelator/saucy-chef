@@ -187,6 +187,16 @@ export async function createRecipeFromPhotos(input: {
   return { recipeId: input.recipeId, imageKeys: keys };
 }
 
+/**
+ * POST /recipes — URL import variant: registers a pending recipe that the
+ * backend will build by fetching the page (Firecrawl) and transcribing it
+ * with the OCR model. Poll with `waitForRecipe` afterwards, like photo
+ * imports. 400 for a non-http(s) URL, 409 if recipeId already exists.
+ */
+export async function createRecipeFromUrl(input: { recipeId: string; url: string }): Promise<void> {
+  await requestCall<void>('POST', '/recipes', input);
+}
+
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**

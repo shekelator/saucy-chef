@@ -9,6 +9,14 @@ reflected in all three READMEs.
 > the voice session (step 5) is pending its own contract section. The v1
 > MVP sections below are unchanged and still enforced.
 
+> URL import (Dec 31, 2026): `POST /recipes` also accepts `{recipeId, url}`;
+> the processor fetches the page via Firecrawl and transcribes it with a
+> text variant of the OCR prompt (`PROMPT_FROM_WEB` in `backend/src/lib/ocr.ts`).
+> The Firecrawl API key is an SSM SecureString at
+> `/saucy-chef/firecrawl-api-key` (set out-of-band; name surfaced to the
+> processor as env `FIRECRAWL_PARAM_NAME`); missing/empty = URL imports
+> fail with a friendly message.
+
 ## Stack
 
 - Region `us-east-1`, account 261024489445.
@@ -28,7 +36,10 @@ Snapshots (`SK = VER#<recipeId>#<6-digit version>`, immutable copy of the doc + 
 ## API (all paths JWT-authorized, CORS enabled for the Amplify web origin)
 
 - `POST /images/upload-url` — body `{contentType, size}`; contentType must be image/jpeg|png|heic|webp, size ≤ 10 MiB. Returns `{imageId, key, upload: {url, fields}}` (S3 presigned POST for the canonical `key` = `users/<sub>/images/<imageId>`, content-length-range ≤ 10 MiB, short expiry ~5 min, upload content-type matches request unless iOS sends octet-stream — then the backend fixes it at processing time). The `key` is the value clients must send back as `imageKeys` entries — the client never computes the user prefix itself.
-- `POST /recipes` — body `{recipeId, imageKeys: [..]}` (1–5 keys, each exactly the `key` returned by upload-url — i.e. `users/<sub>/images/<id>` — and existing in S3). All keys together are **one recipe**: the OCR model works out the (possibly shuffled) page order itself, and reports a failure via the `failed` status when the photos clearly come from different recipes. Creates the current item (version 0, status `pending`) with a not-exists condition; returns 409 if the recipeId already exists. Then invokes the processor Lambda **asynchronously** (this avoids the 30 s HTTP API timeout; the API responds immediately).
+- `POST /recipes` — two mutually exclusive bodies, each `{recipeId, …}`:
+  - `{recipeId, imageKeys: [..]}` (1–5 keys, each exactly the `key` returned by upload-url — i.e. `users/<sub>/images/<id>` — and existing in S3). All keys together are **one recipe**: the OCR model works out the (possibly shuffled) page order itself, and reports a failure via the `failed` status when the photos clearly come from different recipes.
+  - `{recipeId, url}` (http(s) URL ≤2048 chars, no credentials embedded) for **recipe-page imports**: the page is fetched server-side by the processor (Firecrawl) and transcribed like a photo. No image checks happen; `imageKeys` is stored as `[]` until deletion/patch phases change it. No recipe-source photos are imported (the source page stays linked via `doc.sourceUrl`).
+  Both create the current item (version 0, status `pending`) with a not-exists condition; return 409 if the recipeId already exists (400 for validation). Response `201 {recipeId, status: "pending", sourceUrl?}` (`sourceUrl` echoed only on the url variant). Then invokes the processor Lambda **asynchronously** (this avoids the 30 s HTTP API timeout; the API responds immediately).
 - `GET /recipes/manifest` — `{recipes: [{recipeId, name, version, status, deleted, updatedAt}]}` for the caller's user, paginating internally (transparent to the client). `name` is the server-assigned unique display name (null until ready).
 - `GET /recipes/{recipeId}` — 404 unless the caller owns it. Returns `{recipeId, name, status, statusMessage, version, doc, imageKeys, imageUrls}` where `imageUrls` are fresh presigned GETs (15 min) for this recipe's own images — the client should not need the download-urls endpoint, but it exists for parity with the plan:
 - `POST /recipes/{recipeId}/made` — "I made this!": appends an ISO timestamp to the recipe's `madeDates` list and updates `lastMade`. Same calendar-day marks are refused by condition and answered idempotently with the existing state (no double-count); 404 for missing/foreign/deleted recipes. Manifest entries and GET carry `lastMade` (GET also the full `madeDates`). The front page shows the last-made date instead of a status badge, and detail pages show the count + last date.
@@ -50,13 +61,22 @@ The ONLY data path a model session has. Input `{sub, callId, tool, args}`; `sub`
 
 Embedding pipeline (vector step 1): the table's stream feeds `embed-recipe` (NEW_AND_OLD_IMAGES). A ready current-recipe change embeds the doc (title/ingredients/steps/notes/annotations text, ≤24k chars) and stamps `embedding`/`embeddedVersion`/`embeddingModel`/`vectorDimensions`/`vecOwner` conditionally (`version AND status ready` — a lost condition is a skip, not an error). Soft-deleted recipes get the embedding fields REMOVEd (they leave the index). Snapshots (`VER#…`) never embed. `embeddedVersion === version` is the loop guard. Batch failures are reported per record; the event source mapping DLQ (`EmbedDlq`) + alarm catch persistent failures and `backend/scripts/backfill-embed.mjs` re-embeds (idempotent). Deploy gate: `backend/scripts/vector-check.mjs --wait` (index ACTIVE → real `SearchVectors` → owner-leak check).
 
-## Processor (async Lambda, S3 + Bedrock)
+## Processor (async Lambda, S3 + Bedrock + Firecrawl for URL imports)
 
+0. URL imports (`url` in the event, no `imageKeys`): scrape the page with Firecrawl
+   (`backend/src/lib/scrape.ts` — POST `https://api.firecrawl.dev/v1/scrape`, markdown main
+   content, ≤60k chars onward, bounded retries, friendly `ScrapeError` messages that become
+   `statusMessage`; the page's final URL must be http(s)). The Firecrawl key is read lazily
+   from SSM (`FIRECRAWL_PARAM_NAME` → SecureString, cached per container, IAM scoped to that
+   one parameter + `kms:Decrypt` on `alias/aws/ssm`). Then continue with a **text-only**
+   Converse message: the web prompt variant followed by the scraped markdown; the processor
+   stamps `doc.sourceUrl` from the fetched URL itself (never the model's echo), and the
+   snapshot carries `imageKeys: []`.
 1. Load the image(s) from S3, force-decode to JPEG, downscale to max 2000 px (sharp), quality ~88.
 2. Build one Converse message: the images (base64 jpeg) followed by the transcription prompt (backend `src/lib/ocr.ts`). The prompt tells the model the pages may be **shuffled** — it must work out the correct page order itself — and to reply `{"mixed_recipes": true, "detail": str}` when the photos are clearly from more than one recipe; the processor translates that reply into the `failed` status with a friendly `statusMessage` (never a partial recipe).
 3. Parse the reply with the ladder: brace slice → `JSON.parse` → lenient (`strictJsonProps` equivalent: handle raw control characters/newlines inside strings) → `jsonrepair` npm package over the whole reply → raise.
 4. Validate against the doc schema; on success the processor assigns `displayName` — the user's existing display names are read (one paginated `RECIPE#` query) and, if `doc.title` is already taken (case/trim-insensitive), the first free `(2)`, `(3)`… suffix is used; `doc.title` itself is never altered. Then `TransactWriteItems` update current item (condition `version = 0` and status `pending`) to {version: 1, status ready, doc, displayName, imageKeys} + Put snapshot `VER#<recipeId>#000001`. On failure: update to status `failed` with `statusMessage` (truncated error). Bedrock/parse failures never block the API path (saves are independent).
-5. Env vars: `TABLE_NAME`, `BUCKET_NAME`, `OCR_MODEL_ID`, `MAX_DOC_BYTES`. Bounded retries (bedrock client adaptive + max 2 processor retries), then status `failed` with message. Dead-letter queue optional (no SLS/streams in MVP).
+5. Env vars: `TABLE_NAME`, `BUCKET_NAME`, `OCR_MODEL_ID`, `MAX_DOC_BYTES`, `FIRECRAWL_PARAM_NAME` (SSM SecureString name for the Firecrawl key; missing/unset parameter = URL imports fail with a friendly message). Bounded retries (bedrock client adaptive + max 2 processor retries), then status `failed` with message. Dead-letter queue optional (no SLS/streams in MVP).
 
 ## Frontend (Vite + React + TS, Amplify)
 
@@ -64,7 +84,7 @@ Structure for a later Expo (React Native) migration: keep ALL auth, API access a
 
 Flows:
 1. Signed-in user picks photos (iPhone-friendly `<input type="file" accept="image/*" multiple capture>`; Safari usually transcodes HEIC → JPEG itself).
-2. For each photo: uuid `recipeId` + `imageId` → `POST /images/upload-url` → fetch upload.presigned POST → `POST /recipes` → poll `GET /recipes/{recipeId}` every ~2 s until status != pending (show spinner/progress).
+2. For each photo: uuid `recipeId` + `imageId` → `POST /images/upload-url` → fetch upload.presigned POST → `POST /recipes` → poll `GET /recipes/{recipeId}` every ~2 s until status != pending (show spinner/progress). The home screen's URL-import card posts `{recipeId, url}` instead (no uploads; same create + poll flow; the backend reports scrape/model failures via `statusMessage`).
 3. Home screen: list of recipes (manifest + names from doc.title, cached after first fetch of each).
 4. Detail screen: fetch recipe, render doc → markdown (`react-markdown` or `marked`) → display. JSON→markdown conversion happens in the frontend.
 

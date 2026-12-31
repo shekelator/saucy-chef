@@ -1,10 +1,10 @@
 /**
- * Home screen: staged single-recipe uploader (screen 1) + recipe list.
- * One import = one recipe: photos are staged (removable, across multiple
- * picker opens), nothing is sent until the user presses "Import", then the
- * whole batch uploads in parallel, registers as ONE recipe and is polled.
- * Either outcome leaves a message and clears the staging area — no records
- * linger for the next import.
+ * Home screen: staged single-recipe uploader (screen 1, photo import) +
+ * recipe-page URL import + recipe list. One import = one recipe: photos are
+ * staged (removable, across multiple picker opens), nothing is sent until
+ * the user presses "Import", then the whole batch uploads in parallel,
+ * registers as ONE recipe and is polled. Either outcome leaves a message
+ * and clears the staging area — no records linger for the next import.
  */
 
 import { useRef, useState } from 'react';
@@ -13,6 +13,7 @@ import {
   ApiError,
   RecipeTimeoutError,
   createRecipeFromPhotos,
+  createRecipeFromUrl,
   waitForRecipe,
 } from '../api';
 import { uuidv4 } from '../uuid';
@@ -52,7 +53,77 @@ export default function HomeScreen() {
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [listNonce, setListNonce] = useState(0);
+  const [urlInput, setUrlInput] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+
+  /** Shared post-create polling + outcome reporting (both import flows). */
+  async function reportOutcome(recipeId: string, source: 'photos' | 'url') {
+    setPhase('processing');
+    const detail = await waitForRecipe(recipeId, { timeoutMs: POLL_TIMEOUT_MS });
+    if (detail.status === 'ready') {
+      const name = detail.name || detail.doc?.title || 'your recipe';
+      setOutcome({
+        ok: true,
+        text:
+          source === 'photos'
+            ? `Imported as “${name}”. The staging list is clear for the next one.`
+            : `Imported as “${name}”.`,
+        recipeId,
+      });
+    } else {
+      setOutcome({
+        ok: false,
+        text: detail.statusMessage
+          ? `The recipe failed to process: ${detail.statusMessage}`
+          : `The recipe ended unprocessed (status ${detail.status}).`,
+      });
+    }
+  }
+
+  /** Client-side sanity check for the URL form: null = okay, otherwise the message. */
+  function urlInputProblem(raw: string): string | null {
+    const url = raw.trim();
+    if (url === '') return null;
+    return /^https?:\/\//i.test(url) ? null : 'Recipe URLs should start with http:// or https://.';
+  }
+
+  function onUrlChange(event: React.ChangeEvent<HTMLInputElement>) {
+    setUrlInput(event.target.value);
+    if (urlInputProblem(event.target.value) === null) setError(null);
+  }
+
+  async function onImportFromUrl() {
+    if (phase !== 'idle') return;
+    const url = urlInput.trim();
+    const problem = urlInputProblem(url);
+    if (url === '' || problem !== null) {
+      setError(new Error(problem ?? 'Paste the recipe page URL first.'));
+      return;
+    }
+    const recipeId = uuidv4();
+    setPhase('importing');
+    setOutcome(null);
+    setError(null);
+    try {
+      await createRecipeFromUrl({ recipeId, url });
+      await reportOutcome(recipeId, 'url');
+    } catch (err) {
+      setOutcome({
+        ok: false,
+        text:
+          err instanceof RecipeTimeoutError
+            ? 'Importing is taking longer than a few minutes — it may still finish and appear in your list below.'
+            : err instanceof ApiError && err.status === 409
+              ? 'That import collided with an existing recipe id — please try again.'
+              : describeError(err),
+      });
+      if (err instanceof ApiError && [401, 403].includes(err.status)) setError(err);
+    } finally {
+      setUrlInput('');
+      setPhase('idle');
+      setListNonce((nonce) => nonce + 1);
+    }
+  }
 
   function onPick(event: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
@@ -90,19 +161,7 @@ export default function HomeScreen() {
           );
         },
       });
-      setPhase('processing');
-      const detail = await waitForRecipe(recipeId, { timeoutMs: POLL_TIMEOUT_MS });
-      if (detail.status === 'ready') {
-        const name = detail.name || detail.doc?.title || 'your recipe';
-        setOutcome({ ok: true, text: `Imported as “${name}”. The staging list is clear for the next one.`, recipeId });
-      } else {
-        setOutcome({
-          ok: false,
-          text: detail.statusMessage
-            ? `The recipe failed to process: ${detail.statusMessage}`
-            : `The recipe ended unprocessed (status ${detail.status}).`,
-        });
-      }
+      await reportOutcome(recipeId, 'photos');
     } catch (err) {
       setOutcome({
         ok: false,
@@ -150,6 +209,34 @@ export default function HomeScreen() {
           <button type="button" className="button primary" onClick={() => void onImport()}
             disabled={busy || photos.length === 0} aria-label="Import staged photos as one recipe">
             {phase === 'importing' ? 'Uploading…' : phase === 'processing' ? 'Reading recipe…' : `Import (${photos.length})`}
+          </button>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Import from a recipe page</h2>
+        <p className="muted">
+          Paste one recipe page URL — the page is fetched and read for you. One import = one recipe.
+        </p>
+        <div className="upload-actions url-import">
+          <input
+            type="url"
+            inputMode="url"
+            value={urlInput}
+            onChange={onUrlChange}
+            placeholder="https://example.com/soup-recipe"
+            className="url-input"
+            aria-label="Recipe page URL"
+            disabled={busy}
+          />
+          <button
+            type="button"
+            className="button primary"
+            onClick={() => void onImportFromUrl()}
+            disabled={busy || urlInput.trim() === ''}
+            aria-label="Import a recipe from the pasted URL"
+          >
+            {phase === 'importing' ? 'Submitting…' : phase === 'processing' ? 'Reading recipe…' : 'Import from URL'}
           </button>
         </div>
       </section>

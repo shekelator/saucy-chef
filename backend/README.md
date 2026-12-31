@@ -47,14 +47,22 @@ file wins over anything written here.
 - [x] `POST /images/upload-url` handler
 - [x] `POST /images/download-urls` handler
 - [x] `POST /recipes` handler (validate images, create pending item, async
-  invoke processor; 409 on existing recipeId)
+  invoke processor; 409 on existing recipeId) — now two exclusive body
+  shapes: `{recipeId, imageKeys}` (photos) and `{recipeId, url}` (recipe-page
+  import; validated http(s) URL, no image checks, processor event carries
+  `url` instead of `imageKeys`)
+- [x] processor Lambda (S3 → sharp resize/jpg → Bedrock Converse → parse
+  ladder → validate → transact update + snapshot; failures → status failed).
+  URL-import branch: Firecrawl scrape (`lib/scrape.ts`, markdown main
+  content, capped at 60k chars, friendly `ScrapeError` → `statusMessage`) →
+  text-only Converse with the web prompt variant (`PROMPT_FROM_WEB`) →
+  same parse/validate/save path; `doc.sourceUrl` is stamped from the fetched
+  URL, snapshot carries `imageKeys: []`
 - [x] `GET /recipes/manifest` handler (internal pagination)
 - [x] `GET /recipes/{recipeId}` handler (owner check, presigned imageUrls)
-- [x] processor Lambda (S3 → sharp resize/jpg → Bedrock Converse → parse
-  ladder → validate → transact update + snapshot; failures → status failed)
 - [x] `DELETE /recipes/{recipeId}` handler (soft delete, idempotent,
   attribute_exists condition maps to 403-safe 404)
-- [x] vitest suite green (`npx vitest run`, 102+ tests in 12 files)
+- [x] vitest suite green (177 tests in 18 files)
 - [x] vector search pipeline (step 1 of the chat plan): table stream →
   `embed-recipe.ts` → `embedding*` fields on current items; `POST
   /search/semantic`; the DynamoDB `recipeVectors` VectorIndex (512 dims,
@@ -73,6 +81,7 @@ file wins over anything written here.
 | `EMBED_MODEL_ID` | embed-recipe + search-semantic (+ scripts) | Titan embedding model id (config-swappable, default `amazon.titan-embed-text-v2:0`) |
 | `VECTOR_INDEX_NAME` | search-semantic | DynamoDB vector index name (default `recipeVectors`) |
 | `MAX_DOC_BYTES` | processor / doc validation | doc size cap; default 100 KB |
+| `FIRECRAWL_PARAM_NAME` | processor (URL imports only) | SSM SecureString name holding the Firecrawl API key (`/saucy-chef/firecrawl-api-key`); missing/empty parameter = URL imports fail with a friendly message |
 | `PROCESSOR_FUNCTION_NAME` | POST /recipes | name or ARN of the processor Lambda |
 
 All SDK clients use adaptive retry mode. `AWS_REGION` is read with fallback

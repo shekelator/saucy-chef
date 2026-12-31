@@ -105,6 +105,27 @@ node scripts/smoke.mjs                       # e2e smoke
 cdk destroy                                  # NOTE: wipes table + bucket data
 ```
 
+The Firecrawl API key for recipe URL import lives in SSM Parameter Store,
+**not** in the stack: the template only grants the processor read access to
+one exact parameter name (`/saucy-chef/firecrawl-api-key`, SecureString) and
+`kms:Decrypt` on the default SSM key alias — the plaintext never passes
+through CDK/CloudFormation, and `cdk destroy` cannot remove it. Set it (once,
+before the first URL import — the processor reads it lazily, so no redeploys
+are needed to set or rotate it):
+
+```
+aws ssm put-parameter \
+  --name /saucy-chef/firecrawl-api-key \
+  --type SecureString \
+  --value "<your-firecrawl-key>" \
+  --region us-east-1 --overwrite
+```
+
+Omitting the parameter (or leaving an empty value) keeps deploys working;
+URL imports then fail with a friendly "not configured" message in the app.
+Note the processor caches the key per warm container — a rotated key takes
+effect as containers recycle.
+
 Teardown is fully automated for the MVP: no retention on table/bucket, so no
 manual console step. (If deletion protection is ever turned on, `cdk destroy`
 fails on the table until you disable it first — that was the plan's original
@@ -185,6 +206,10 @@ needs no permission).
 
 - [x] packages installed, app/stack compiles (`npx tsc --noEmit` green)
 - [x] resources declared, handlers bundled from `../backend/src/lambdas/*`
+- [x] `firecrawlApiKey` as SSM SecureString `/saucy-chef/firecrawl-api-key`
+  (recipe-URL import): processor env `FIRECRAWL_PARAM_NAME` + scoped
+  `ssm:GetParameter` and `kms:Decrypt` grants; the value is set out-of-band
+  (coded 2026-12-31, `cdk synth` green, not yet deployed)
 - [x] deployed; `outputs.json` written (no secrets — ids/ARNs only)
 - [x] e2e smoke green (details in "Deployed state" below)
 
