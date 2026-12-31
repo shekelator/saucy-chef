@@ -158,18 +158,23 @@ are not callable here — profiles exist but invokes are denied. Config
 - [x] E2E gate scripts written, ready to run post-deploy:
   `backend/scripts/vector-check.mjs --wait`, `backend/scripts/backfill-embed.mjs`,
   `infra/scripts/chat-smoke.mjs`, `infra/scripts/injection-check.mjs`.
-- [ ] **Deploy chat steps 1–4** (two-phase `deploy.sh`) and run the gate
-  scripts in that order; settle the two live unknowns (`dynamodb:SearchVectors`
-  action name; `chatModelId` callable in this account).
-- [x] Recipe URL import coded + unit-tested locally (2026-12-31; 181 backend
-  vitest tests green; contract updated): `POST /recipes {recipeId, url}` →
-  processor scrapes the page with Firecrawl (key in SSM SecureString
-  `/saucy-chef/firecrawl-api-key`) and transcribes it with a text variant
-  of the OCR prompt; home screen gains an "Import from a recipe page" card.
-- [ ] **Deploy the URL import** alongside chat steps 1–4; set the Firecrawl
-  key out-of-band with one command (no redeploy needed, before or after):
-  `aws ssm put-parameter --name /saucy-chef/firecrawl-api-key --type SecureString
-  --value "<key>" --region us-east-1 --overwrite` — see `infra/README.md`.
+- [x] **Deploy chat steps 1–4** — shipped in the 2026-12-31 two-phase
+  `deploy.sh` together with URL import; gate scripts run post-deploy
+  (`vector-check.mjs --wait` green: SearchVectors action works, chatModelId
+  callable — both live unknowns settled; see below for the remaining
+  gates not yet run: `chat-smoke.mjs`, `injection-check.mjs`).
+- [x] Recipe URL import deployed + verified live (2026-12-31; Firecrawl
+  `/v2/scrape`; 181 backend vitest tests green; contract updated):
+  `POST /recipes {recipeId, url}` → processor scrapes the page with
+  Firecrawl (key in SSM SecureString `/saucy-chef/firecrawl-api-key`) and
+  transcribes it with a text variant of the OCR prompt; home screen gains
+  an "Import from a recipe page" card. Live e2e smoke: real Bon Appétit
+  recipe page imported as a ready doc (15 ingredients, 8 steps,
+  sourceUrl stamped), then soft-deleted.
+- [x] Deploy: chat steps 1–4 + URL import shipped in one two-phase
+  `deploy.sh` (2026-12-31); `vector-check.mjs --wait` gate green (index
+  ACTIVE, SearchVectors ready, owner-leak check clean); frontend zip
+  re-deployed to Amplify.
 - [ ] Voice (step 5): Nova Sonic + Fargate proxy + WebSocket API + voice UI.
 - [ ] End-to-end smoke from the phone (v1 flow) with a real email.
 

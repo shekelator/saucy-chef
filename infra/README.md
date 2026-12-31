@@ -208,8 +208,9 @@ needs no permission).
 - [x] resources declared, handlers bundled from `../backend/src/lambdas/*`
 - [x] `firecrawlApiKey` as SSM SecureString `/saucy-chef/firecrawl-api-key`
   (recipe-URL import): processor env `FIRECRAWL_PARAM_NAME` + scoped
-  `ssm:GetParameter` and `kms:Decrypt` grants; the value is set out-of-band
-  (coded 2026-12-31, `cdk synth` green, not yet deployed)
+  `ssm:GetParameter` and `kms:Decrypt` grants; the value was set
+  out-of-band before the 2026-12-31 deploy (deployed; scraper verified
+  live against a real recipe page, first e2e import ready)
 - [x] deployed; `outputs.json` written (no secrets — ids/ARNs only)
 - [x] e2e smoke green (details in "Deployed state" below)
 
