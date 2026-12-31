@@ -80,7 +80,7 @@ describe("scrapeRecipePage", () => {
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://api.firecrawl.dev/v1/scrape");
+    expect(url).toBe("https://api.firecrawl.dev/v2/scrape");
     expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer test-firecrawl-key");
     const body = JSON.parse(String(init.body));
     expect(body).toMatchObject({

@@ -64,7 +64,7 @@ Embedding pipeline (vector step 1): the table's stream feeds `embed-recipe` (NEW
 ## Processor (async Lambda, S3 + Bedrock + Firecrawl for URL imports)
 
 0. URL imports (`url` in the event, no `imageKeys`): scrape the page with Firecrawl
-   (`backend/src/lib/scrape.ts` — POST `https://api.firecrawl.dev/v1/scrape`, markdown main
+   (`backend/src/lib/scrape.ts` — POST `https://api.firecrawl.dev/v2/scrape`, markdown main
    content, ≤60k chars onward, bounded retries, friendly `ScrapeError` messages that become
    `statusMessage`; the page's final URL must be http(s)). The Firecrawl key is read lazily
    from SSM (`FIRECRAWL_PARAM_NAME` → SecureString, cached per container, IAM scoped to that

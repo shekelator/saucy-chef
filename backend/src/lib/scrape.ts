@@ -1,5 +1,7 @@
 /**
- * Recipe-website scraping via the Firecrawl API (POST /v1/scrape, markdown).
+ * Recipe-website scraping via the Firecrawl API (POST /v2/scrape, markdown).
+ * (v1 retired in Dec 2025/26 — Firecrawl answers /v1 with 410
+ * ENDPOINT_REMOVED; bump the path only.)
  *
  * Used by the URL-import branch of the processor: the user submits a page
  * URL, Firecrawl (external service) fetches and renders it client-side-style
@@ -15,7 +17,7 @@
 
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 
-const SCRAPE_ENDPOINT = "https://api.firecrawl.dev/v1/scrape";
+const SCRAPE_ENDPOINT = "https://api.firecrawl.dev/v2/scrape";
 export const MAX_URL_CHARS = 2048;
 /** Cap on page text sent to the LLM (Firecrawl main-content markdown is far smaller in practice). */
 export const MAX_MARKDOWN_CHARS = 60_000;
