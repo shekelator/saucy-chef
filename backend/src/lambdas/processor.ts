@@ -16,7 +16,8 @@ import sharp from "sharp";
 import { isUuid } from "../lib/uuid.js";
 import { ddb, recipeSk, snapshotSk, tableName, userPk } from "../lib/table.js";
 import { requireEnv } from "../lib/env.js";
-import { MixedRecipesError, PROMPT, parseRecipeDoc } from "../lib/ocr.js";
+import { MixedRecipesError, PROMPT, PROMPT_FROM_WEB, parseRecipeDoc } from "../lib/ocr.js";
+import { MAX_URL_CHARS, scrapeRecipePage } from "../lib/scrape.js";
 
 const region = process.env.AWS_REGION || "us-east-1";
 const s3 = new S3Client({ region, retryMode: "adaptive" });
@@ -30,17 +31,26 @@ const MAX_BEDROCK_ATTEMPTS = 3;
 export interface ProcessorEvent {
   userId: string;
   recipeId: string;
-  imageKeys: string[];
+  /** Photo import: exactly one of imageKeys / url is set. */
+  imageKeys?: string[];
+  /** URL import: a validated http(s) recipe-page URL (see create-recipe). */
+  url?: string;
 }
 
 export const handler = async (event: ProcessorEvent): Promise<void> => {
-  const { userId, recipeId, imageKeys } = event;
+  const { userId, recipeId } = event;
+  const imageKeys = event.imageKeys;
+  const url = validateEventUrl(event.url);
+  const hasImageKeys =
+    Array.isArray(imageKeys) && imageKeys.length > 0 && imageKeys.every((k) => typeof k === "string");
+  // Exactly one source: photo events carry imageKeys without url; url imports
+  // carry url without imageKeys.
+  const hasUrl = url !== undefined;
   if (
     typeof userId !== "string" ||
     !isUuid(recipeId) ||
-    !Array.isArray(imageKeys) ||
-    imageKeys.length === 0 ||
-    imageKeys.some((k) => typeof k !== "string")
+    (!hasUrl && !hasImageKeys) ||
+    (hasUrl && hasImageKeys)
   ) {
     throw new Error("bad processor event");
   }
@@ -48,22 +58,47 @@ export const handler = async (event: ProcessorEvent): Promise<void> => {
   let rawText = ""; // kept for the failure log (parse/validation debugging)
 
   try {
-    console.log(JSON.stringify({ msg: "ocr start", recipeId, images: imageKeys.length }));
-    const images = await readAndResizeImages(imageKeys);
-    const text = await transcribe(images);
-    rawText = text;
-    const doc = parseRecipeDoc(text);
-    console.log(
-      JSON.stringify({
-        msg: "ocr parsed",
-        recipeId,
-        title: doc.title ?? "(no title)",
-        ingredients: Array.isArray(doc.ingredients) ? doc.ingredients.length : 0,
-        steps: Array.isArray(doc.steps) ? doc.steps.length : 0,
-      }),
-    );
-    await saveSuccess(userId, recipeId, doc, imageKeys);
-    console.log(JSON.stringify({ msg: "ocr saved", recipeId, status: "ready" }));
+    if (url !== undefined) {
+      console.log(JSON.stringify({ msg: "url import start", recipeId, url }));
+      const { markdown, finalUrl } = await scrapeRecipePage(url);
+      console.log(
+        JSON.stringify({ msg: "url scraped", recipeId, finalUrl, chars: markdown.length }),
+      );
+      const text = await transcribeFromPage(finalUrl, markdown);
+      rawText = text;
+      const doc = parseRecipeDoc(text);
+      console.log(
+        JSON.stringify({
+          msg: "url parsed",
+          recipeId,
+          title: doc.title ?? "(no title)",
+          ingredients: Array.isArray(doc.ingredients) ? doc.ingredients.length : 0,
+          steps: Array.isArray(doc.steps) ? doc.steps.length : 0,
+        }),
+      );
+      // Trust the fetched/direct URL over whatever the model echoed.
+      doc.sourceUrl = finalUrl;
+      await saveSuccess(userId, recipeId, doc, []);
+      console.log(JSON.stringify({ msg: "url import saved", recipeId, status: "ready" }));
+    } else {
+      const photoKeys = imageKeys as string[];
+      console.log(JSON.stringify({ msg: "ocr start", recipeId, images: photoKeys.length }));
+      const images = await readAndResizeImages(photoKeys);
+      const text = await transcribe(images);
+      rawText = text;
+      const doc = parseRecipeDoc(text);
+      console.log(
+        JSON.stringify({
+          msg: "ocr parsed",
+          recipeId,
+          title: doc.title ?? "(no title)",
+          ingredients: Array.isArray(doc.ingredients) ? doc.ingredients.length : 0,
+          steps: Array.isArray(doc.steps) ? doc.steps.length : 0,
+        }),
+      );
+      await saveSuccess(userId, recipeId, doc, photoKeys);
+      console.log(JSON.stringify({ msg: "ocr saved", recipeId, status: "ready" }));
+    }
   } catch (err) {
     if ((err as { name?: string }).name === "TransactionCanceledException") {
       // The write's condition failed: the pending item is gone/advanced, so
@@ -72,12 +107,14 @@ export const handler = async (event: ProcessorEvent): Promise<void> => {
       return;
     }
     if (err instanceof MixedRecipesError) {
-      console.warn(JSON.stringify({ msg: "ocr mixed recipes", recipeId, detail: err.detail }));
+      console.warn(JSON.stringify({ msg: "mixed recipes", recipeId, detail: err.detail }));
       await markFailed(
         userId,
         recipeId,
         new Error(
-          `The photos don't look like pages of one recipe — ${err.detail}. Please re-upload the photos of a single recipe together.`,
+          url !== undefined
+            ? `That page doesn't look like a single recipe — ${err.detail}. Please check the URL points to one recipe page.`
+            : `The photos don't look like pages of one recipe — ${err.detail}. Please re-upload the photos of a single recipe together.`,
         ),
       );
       return;
@@ -93,6 +130,15 @@ export const handler = async (event: ProcessorEvent): Promise<void> => {
     await markFailed(userId, recipeId, err);
   }
 };
+
+/** url import only — undefined is fine (photo mode); anything else strict. */
+function validateEventUrl(url: unknown): string | undefined {
+  if (url === undefined) return undefined;
+  if (typeof url !== "string" || !/^https?:\/\//.test(url) || url.length > MAX_URL_CHARS) {
+    throw new Error("bad processor event");
+  }
+  return url;
+}
 
 async function readAndResizeImages(imageKeys: string[]): Promise<Uint8Array[]> {
   const bucket = requireEnv("BUCKET_NAME");
@@ -115,7 +161,22 @@ async function transcribe(images: Uint8Array[]): Promise<string> {
     ...images.map((bytes): ContentBlock => ({ image: { format: "jpeg", source: { bytes } } })),
     { text: PROMPT },
   ];
+  return converseWithRetry(content);
+}
 
+/** Same call shape as the OCR path, but a text-only message: the web prompt
+ * followed by the scraped page (markdown, capped). doc.sourceUrl is set by
+ * the processor from the fetched URL itself, not the model's reply. */
+async function transcribeFromPage(url: string, markdown: string): Promise<string> {
+  const content: ContentBlock[] = [
+    {
+      text: `${PROMPT_FROM_WEB}\n\nPage URL: ${url}\n\n--- RECIPE PAGE TEXT (scraped markdown) ---\n\n${markdown}`,
+    },
+  ];
+  return converseWithRetry(content);
+}
+
+async function converseWithRetry(content: ContentBlock[]): Promise<string> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_BEDROCK_ATTEMPTS; attempt++) {
     try {

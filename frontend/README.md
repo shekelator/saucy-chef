@@ -78,6 +78,10 @@ npm run lint        # oxlint
       nothing uploads until "Import (n)"; one import = one recipe;
       success/failure leaves a message (with a View link on success) and
       **clears the staging area** either way. Via `createRecipeFromPhotos`.
+- [x] recipe-page import card on the home screen ("Import from a recipe
+      page"): URL input + button, same create + poll flow, shared outcome
+      reporting with the photo path (`createRecipeFromUrl` + `waitForRecipe`);
+      no photos are fetched. Deployed 2026-12-31 (Amplify main branch).
 - [x] recipe lists/titles come from the server's unique `name`
       (manifest entry), removing the client-side per-recipe doc fetch.
 - [x] delete button on the detail page (soft delete; navigates home).

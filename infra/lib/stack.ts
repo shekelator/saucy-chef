@@ -88,6 +88,13 @@ export class SaucyChefStack extends Stack {
     // Cross-region inference profiles are invoked through a second ARN.
     const chatProfileArn = `arn:${this.partition}:bedrock:${this.region}:${this.account}:inference-profile/${chatModelId}`;
 
+    // ------------------------------------------------- Firecrawl (url import)
+    // The key itself is NOT a stack resource: it lives in SSM Parameter Store
+    // (SecureString, set out-of-band — see infra/README.md), so the plaintext
+    // never passes through CDK/CloudFormation and `cdk destroy` cannot remove
+    // it. The stack only points the processor at the name and grants read.
+    const FIRECRAWL_PARAM_NAME = "/saucy-chef/firecrawl-api-key";
+
     // --------------------------------------------------------------- DynamoDB
     const table = new aws_dynamodb.TableV2(this, "Table", {
       partitionKey: { name: "PK", type: aws_dynamodb.AttributeType.STRING },
@@ -241,6 +248,7 @@ export class SaucyChefStack extends Stack {
         ...env,
         OCR_MODEL_ID: ocrModelId,
         MAX_DOC_BYTES: "102400",
+        FIRECRAWL_PARAM_NAME, // SSM SecureString holding the Firecrawl API key
       },
       bundling: {
         ...commonBundling,
@@ -258,6 +266,25 @@ export class SaucyChefStack extends Stack {
       new aws_iam.PolicyStatement({
         actions: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
         resources: [modelArn, `arn:${this.partition}:bedrock:${this.region}::foundation-model/*`],
+      }),
+    );
+
+    processor.addToRolePolicy(
+      new aws_iam.PolicyStatement({
+        // Firecrawl key for URL imports: the exact SecureString, nothing else.
+        actions: ["ssm:GetParameter", "ssm:GetParameterHistory"],
+        resources: [
+          `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter${FIRECRAWL_PARAM_NAME}`,
+        ],
+      }),
+    );
+    // SecureString parameters are encrypted with the account's default AWS
+    // SSM KMS key (alias/aws/ssm); GetParameter(WithDecryption) needs Decrypt
+    // on it, addressed by alias (the only key this alias can refer to).
+    processor.addToRolePolicy(
+      new aws_iam.PolicyStatement({
+        actions: ["kms:Decrypt"],
+        resources: [`arn:${this.partition}:kms:${this.region}:${this.account}:key/alias/aws/ssm`],
       }),
     );
 

@@ -129,3 +129,67 @@ describe("POST /recipes", () => {
     expect((put?.Item as Record<string, unknown>)["PK"]).toBe(`USER#${TEST_SUB}`);
   });
 });
+
+describe("POST /recipes (url import)", () => {
+  const urlBody = () => ({ recipeId: RECIPE_ID, url: "https://example.com/recipes/soup" });
+
+  beforeEach(() => {
+    s3Mock.reset();
+    ddbMock.reset();
+    lambdaMock.reset();
+    ddbMock.onAnyCommand().resolves({});
+    s3Mock.on(HeadObjectCommand).resolves({});
+    lambdaMock.onAnyCommand().resolves({});
+  });
+
+  it("creates a pending recipe without image checks and invokes the processor with the url", async () => {
+    const res = await handler(makeEvent({ body: urlBody() }));
+    expect(res.statusCode).toBe(201);
+    expect(bodyOf(res)).toMatchObject({ recipeId: RECIPE_ID, status: "pending", sourceUrl: "https://example.com/recipes/soup" });
+
+    expect(s3Mock.commandCalls(HeadObjectCommand)).toHaveLength(0);
+    const item = ddbMock.commandCalls(TransactWriteCommand)[0]!.args[0].input.TransactItems?.[0]
+      ?.Put?.Item as Record<string, unknown>;
+    expect(item).toMatchObject({ version: 0, status: "pending", imageKeys: [] });
+
+    const invoke = lambdaMock.commandCalls(InvokeCommand);
+    expect(invoke).toHaveLength(1);
+    expect(JSON.parse(String(invoke[0]!.args[0].input.Payload))).toEqual({
+      userId: TEST_SUB,
+      recipeId: RECIPE_ID,
+      url: "https://example.com/recipes/soup",
+    });
+  });
+
+  it("normalizes http(s) URLs (lowercased host, whitespace trimmed)", async () => {
+    await handler(makeEvent({ body: { recipeId: RECIPE_ID, url: " https://EXAMPLE.com/r/soup " } }));
+    const payload = JSON.parse(
+      String(lambdaMock.commandCalls(InvokeCommand)[0]!.args[0].input.Payload),
+    );
+    expect(payload.url).toBe("https://example.com/r/soup");
+  });
+
+  it("rejects unusable urls with 400 and no writes", async () => {
+    for (const url of ["not a url", "ftp://example.com/r", "https://u:p@example.com/r", "", "   ", 42]) {
+      const res = await handler(makeEvent({ body: { recipeId: RECIPE_ID, url } }));
+      expect(res.statusCode).toBe(400);
+      expect(bodyOf(res).message).toContain("url must be an http(s)");
+    }
+    expect(ddbMock.calls()).toHaveLength(0);
+    expect(lambdaMock.calls()).toHaveLength(0);
+  });
+
+  it("rejects imageKeys + url together", async () => {
+    const res = await handler(makeEvent({ body: { ...urlBody(), imageKeys: [imageKey(IMAGE_ID)] } }));
+    expect(res.statusCode).toBe(400);
+    expect(bodyOf(res).message).toMatch(/either imageKeys or url/);
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+
+  it("still answers 409 on an existing recipe id", async () => {
+    ddbMock.on(TransactWriteCommand).rejects(transactionCanceled());
+    const res = await handler(makeEvent({ body: urlBody() }));
+    expect(res.statusCode).toBe(409);
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
+  });
+});

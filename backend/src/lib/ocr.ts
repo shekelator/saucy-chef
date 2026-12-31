@@ -25,6 +25,32 @@ Rules:
   could not read clearly in "uncertain". "quantity" and "unit" are the first
   measure on the line; alternative measures and remarks go in "note".`;
 
+/**
+ * Text-only variant of the transcription prompt for the URL-import flow: the
+ * page content arrives as scraped markdown (Firecrawl main content). Same
+ * output schema as PROMPT (same parse ladder + normalize/validate apply) so
+ * both import paths produce identical docs. The model copies what the page
+ * says instead of what the photos show.
+ */
+export const PROMPT_FROM_WEB = `This text is one recipe page, scraped from a recipe website as markdown.
+Transcribe the recipe as JSON only, in this exact schema:
+{"title": str, "servings": str|null, "source_url": str|null,
+ "ingredients": [{"quantity": str|null, "unit": str|null, "item": str, "note": str|null}],
+ "steps": [str], "notes": [str], "uncertain": [str]}
+Rules:
+- If the text clearly contains more than one recipe, or is not a recipe at
+  all, reply with JSON only: {"mixed_recipes": true, "detail": str}
+  and nothing else. Do not guess: only when it is clearly not one recipe.
+- Otherwise output exactly one JSON object. Copy quantities, units and step
+  texts exactly as the page prints them (keep fractions); do not convert,
+  invent or complete anything the page does not say; use null or [] for any
+  missing field; list anything ambiguous or possibly-wrong in "uncertain".
+  "quantity" and "unit" are the first measure on the line; alternative
+  measures and remarks go in "note". Keep the steps in the page's order.
+- The page may carry navigation, reviews, ads or other dishes around the
+  recipe — ignore everything outside the recipe itself.
+- "source_url" may be null.`;
+
 /** The images are from more than one recipe — recipe must fail, not transcribe. */
 export class MixedRecipesError extends Error {
   readonly detail: string;

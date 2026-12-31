@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { mockClient } from "aws-sdk-client-mock";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
@@ -9,7 +9,9 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import sharp from "sharp";
-import { PROMPT } from "../src/lib/ocr.js";
+import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { PROMPT, PROMPT_FROM_WEB } from "../src/lib/ocr.js";
+import { resetKeyCacheForTests } from "../src/lib/scrape.js";
 import { assignDisplayName, handler } from "../src/lambdas/processor.js";
 import { fixtureDoc } from "./fixtures.shared.js";
 import { RECIPE_ID, TEST_SUB, imageKey } from "./helpers.js";
@@ -17,6 +19,7 @@ import { RECIPE_ID, TEST_SUB, imageKey } from "./helpers.js";
 const s3Mock = mockClient(S3Client);
 const ddbMock = mockClient(DynamoDBDocumentClient);
 const bedrockMock = mockClient(BedrockRuntimeClient);
+const ssmMock = mockClient(SSMClient);
 
 // Real (tiny) JPEG so sharp actually processes bytes in the test run.
 const jpegBytes: Uint8Array = await sharp({
@@ -170,6 +173,134 @@ describe("processor lambda", () => {
 
   it("rejects a malformed event outright", async () => {
     await expect(handler({ userId: "", recipeId: "nope", imageKeys: [] })).rejects.toThrow(
+      /bad processor event/,
+    );
+  });
+});
+
+describe("processor lambda: recipe URL imports", () => {
+  const urlEvent = () => ({
+    userId: TEST_SUB,
+    recipeId: RECIPE_ID,
+    url: "https://example.com/recipes/soup",
+  });
+
+  beforeEach(() => {
+    s3Mock.reset();
+    ddbMock.reset();
+    bedrockMock.reset();
+    ssmMock.reset();
+    ddbMock.onAnyCommand().resolves({});
+    bedrockMock.onAnyCommand().resolves({});
+    vi.stubEnv("FIRECRAWL_PARAM_NAME", "/saucy-chef/firecrawl-api-key");
+    ssmMock
+      .on(GetParameterCommand)
+      .resolves({
+        Parameter: {
+          Name: "/saucy-chef/firecrawl-api-key",
+          Type: "SecureString",
+          Value: "test-firecrawl-key",
+        },
+      });
+    resetKeyCacheForTests();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  function mockScrape(markdown: string, finalUrl?: string) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { markdown, metadata: finalUrl ? { sourceURL: finalUrl } : {} },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+  }
+
+  it("scrapes the page, transcribes text-only, and stamps sourceUrl from the fetched URL", async () => {
+    mockScrape("# Soup\n\n4 servings.", "https://example.com/recipes/soup-redirect");
+    bedrockMock.on(ConverseCommand).resolves(converseText(JSON.stringify(fixtureDoc.raw)));
+
+    await handler(urlEvent());
+
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0); // photos are not read
+
+    const converse = bedrockMock.commandCalls(ConverseCommand);
+    expect(converse).toHaveLength(1);
+    const content = converse[0]!.args[0].input.messages?.[0]?.content ?? [];
+    expect(content).toHaveLength(1); // one text block, no image
+    const prompt = (content[0] as { text: string }).text;
+    expect(prompt.startsWith(PROMPT_FROM_WEB)).toBe(true);
+    expect(prompt).toContain("# Soup\n\n4 servings.");
+    expect((content[0] as { text: string }).text).not.toBe(PROMPT);
+
+    const transact = ddbMock.commandCalls(TransactWriteCommand);
+    expect(transact).toHaveLength(1);
+    const [update, snapshot] = transact[0]!.args[0].input.TransactItems ?? [];
+    // The fetched (redirected) URL wins over anything the model echoed.
+    expect((update?.Update?.ExpressionAttributeValues?.[":doc"] as { sourceUrl: string }).sourceUrl)
+      .toBe("https://example.com/recipes/soup-redirect");
+    expect(snapshot?.Put?.Item).toMatchObject({
+      SK: `VER#${RECIPE_ID}#000001`,
+      imageKeys: [],
+    });
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it("uses the requested URL as sourceUrl when Firecrawl reports none", async () => {
+    mockScrape("# Soup\n\n4 servings.");
+    bedrockMock.on(ConverseCommand).resolves(converseText(JSON.stringify(fixtureDoc.raw)));
+    await handler(urlEvent());
+    const doc = ddbMock.commandCalls(TransactWriteCommand)[0]!.args[0].input.TransactItems?.[0]
+      ?.Update?.ExpressionAttributeValues?.[":doc"] as { sourceUrl: string };
+    expect(doc.sourceUrl).toBe("https://example.com/recipes/soup");
+  });
+
+  it("marks the recipe failed with the scraper's friendly message; no model call", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ error: "gone" }), { status: 404 })),
+    );
+    await handler(urlEvent());
+    expect(bedrockMock.commandCalls(ConverseCommand)).toHaveLength(0);
+    const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+    expect(update.ExpressionAttributeValues).toMatchObject({ ":failed": "failed" });
+    expect(failMessage(update)).toContain("could not be found");
+  });
+
+  it("translates a not-a-recipe reply into a URL-specific failed status", async () => {
+    mockScrape("a blog post, not a recipe");
+    bedrockMock.on(ConverseCommand).resolves(
+      converseText(JSON.stringify({ mixed_recipes: true, detail: "two different dishes" })),
+    );
+    await handler(urlEvent());
+    const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+    const message = failMessage(update);
+    expect(message).toContain("That page doesn't look like a single recipe — two different dishes");
+    expect(message).not.toContain("photos");
+  });
+
+  it("rejects url events and both-sources events outright", async () => {
+    await expect(handler({ userId: TEST_SUB, recipeId: RECIPE_ID, url: "ftp://nope" })).rejects.toThrow(
+      /bad processor event/,
+    );
+    await expect(
+      handler({
+        userId: TEST_SUB,
+        recipeId: RECIPE_ID,
+        imageKeys: [imageKey("img1")],
+        url: "https://example.com/recipes/soup",
+      }),
+    ).rejects.toThrow(/bad processor event/);
+    await expect(handler({ userId: TEST_SUB, recipeId: RECIPE_ID })).rejects.toThrow(
       /bad processor event/,
     );
   });
